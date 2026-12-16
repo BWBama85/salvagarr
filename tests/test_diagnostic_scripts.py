@@ -60,26 +60,22 @@ sys.exit(subprocess.run(args, env=env, input=script, text=True).returncode)
 
 
 # Loaded by the embedded Python through PYTHONPATH: every SQLite connection a
-# script opens tries a write when it is closed, and logs whether SQLite allowed it.
+# script opens tries a write as soon as it is open, and logs whether SQLite refused
+# it as read-only.
 SQLITE_PROBE = """import os, sqlite3
 _connect = sqlite3.connect
 
 
-class _Probe(sqlite3.Connection):
-    def close(self):
-        try:
-            self.execute("CREATE TABLE diag_probe (x)")
-            outcome = "accepted"
-        except sqlite3.Error:
-            outcome = "rejected"
-        with open(os.environ["SQLITE_PROBE_LOG"], "a") as fh:
-            fh.write(outcome + "\\n")
-        super().close()
-
-
 def connect(*args, **kwargs):
-    kwargs.setdefault("factory", _Probe)
-    return _connect(*args, **kwargs)
+    conn = _connect(*args, **kwargs)
+    try:
+        conn.execute("CREATE TABLE diag_probe (x)")
+        outcome = "accepted"
+    except sqlite3.OperationalError as exc:
+        outcome = "rejected" if "readonly" in str(exc) else "failed"
+    with open(os.environ["SQLITE_PROBE_LOG"], "a") as fh:
+        fh.write(outcome + "\\n")
+    return conn
 
 
 sqlite3.connect = connect
@@ -268,11 +264,47 @@ class DiagnosticScriptTests(unittest.TestCase):
                 )
 
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(log.read_text(), "rejected\n")
+                outcomes = log.read_text().splitlines()
+                self.assertTrue(outcomes)
+                self.assertEqual(set(outcomes), {"rejected"})
         conn = sqlite3.connect(self.state)
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         conn.close()
         self.assertNotIn("diag_probe", tables)
+
+    def test_readers_hide_ordinary_configured_paths_without_show_paths(self) -> None:
+        present = self.config / "cfgplain-zq-present"
+        present.mkdir()
+        StateStore(present / "state.sqlite3")._connection.close()
+        missing = self.config / "cfgplain-zq-missing" / "state.sqlite3"
+        for script in READERS:
+            for db in (present / "state.sqlite3", missing):
+                with self.subTest(script=script, db=db.parent.name):
+                    result = self.run_script(
+                        script, STATE_DB_PATH=str(db), REPORT_PATH=str(self.config / "cfgplain-zq-report.json"),
+                        SHOW_PATHS="",
+                    )
+
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertNotIn("cfgplain-zq", result.stdout + result.stderr)
+                    self.assertIn("<path not shown; SHOW_PATHS=1 shows it>", result.stdout)
+
+    def test_readers_never_print_a_configured_credential(self) -> None:
+        now = time.time()
+        StateStore(self.state)._connection.close()
+        self.seed_candidate(self.data / "a.mkv", size=1, mtime=now, first_seen=now)
+        markers = ("hunter2", "tok-secret", "plexuser", "line-one", "line-two-secret", "hook-secret",
+                   "discord.example", "qbit-login-name", "qbuser", "qb-url-secret")
+        for script in READERS:
+            for show_paths in ("", "1"):
+                with self.subTest(script=script, show_paths=show_paths):
+                    result = self.run_script(
+                        script, SHOW_PATHS=show_paths, QBITTORRENT_URL="http://qbuser:qb-url-secret@qbit.local:8080"
+                    )
+
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    for marker in markers:
+                        self.assertNotIn(marker, result.stdout + result.stderr)
 
     def test_action_row_text_is_never_printed(self) -> None:
         now = time.time()
@@ -616,6 +648,22 @@ class DiagnosticScriptTests(unittest.TestCase):
                     self.assertIn("not a valid container name or ID", result.stdout)
                     self.assertNotIn("cn-secret", result.stdout + result.stderr)
 
+    # A hung report must stop within its 2 s deadline, plus the watchdog's one second
+    # for its notice and the start-up of bash, the fake docker and Python.
+    HUNG_BOUND_SECONDS = 10
+    def run_hung(self, script: str, hook: Path, **extra: str) -> subprocess.CompletedProcess:
+        mark = self.tmp / f"hung-{time.monotonic_ns()}"
+        started = time.monotonic()
+        result = self.run_script(
+            script, PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}", DIAG_DB_DEADLINE_SECONDS="2",
+            HANG_MARK=str(mark), **extra,
+        )
+
+        self.assertLess(time.monotonic() - started, self.HUNG_BOUND_SECONDS, result.stdout + result.stderr)
+        self.assertTrue(mark.exists(), "the simulated hang was never reached")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result
+
     def test_readers_stop_when_the_database_turns_into_a_fifo_before_the_open(self) -> None:
         hook = self.tmp / "hook"
         hook.mkdir()
@@ -629,6 +677,7 @@ class DiagnosticScriptTests(unittest.TestCase):
             "    if 'mode=ro' in str(database) and os.path.isfile(target):\n"
             "        os.mkfifo(target + '.fifo')\n"
             "        os.replace(target + '.fifo', target)\n"
+            "        open(os.environ['HANG_MARK'], 'w').close()\n"
             "    return _connect(database, *args, **kwargs)\n"
             "sqlite3.connect = connect\n"
         )
@@ -637,12 +686,8 @@ class DiagnosticScriptTests(unittest.TestCase):
                 db = self.config / f"{script}.sqlite3"
                 StateStore(db)._connection.close()
 
-                result = self.run_script(
-                    script, STATE_DB_PATH=str(db), PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}",
-                    DIAG_DB_DEADLINE_SECONDS="2",
-                )
+                result = self.run_hung(script, hook, STATE_DB_PATH=str(db))
 
-                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("did not finish within 2s", result.stdout)
 
     def test_readers_stop_when_a_database_lookup_hangs(self) -> None:
@@ -655,17 +700,15 @@ class DiagnosticScriptTests(unittest.TestCase):
             "_stat = os.stat\n"
             "def stat(path, *args, **kwargs):\n"
             "    if os.fspath(path) == os.environ['STATE_DB_PATH']:\n"
+            "        open(os.environ['HANG_MARK'], 'w').close()\n"
             "        time.sleep(3600)\n"
             "    return _stat(path, *args, **kwargs)\n"
             "os.stat = stat\n"
         )
         for script in READERS:
             with self.subTest(script=script):
-                result = self.run_script(
-                    script, PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}", DIAG_DB_DEADLINE_SECONDS="2"
-                )
+                result = self.run_hung(script, hook)
 
-                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("did not finish within 2s", result.stdout)
 
     def test_readers_stop_on_time_when_their_output_is_full_or_closed(self) -> None:
@@ -692,6 +735,7 @@ class DiagnosticScriptTests(unittest.TestCase):
             "                pass\n"
             "            os.set_blocking(w, True)\n"
             "        os.dup2(w, 1)\n"
+            "        open(os.environ['HANG_MARK'], 'w').close()\n"
             "        time.sleep(3600)\n"
             "    return _stat(path, *args, **kwargs)\n"
             "os.stat = stat\n"
@@ -699,14 +743,7 @@ class DiagnosticScriptTests(unittest.TestCase):
         for mode in ("full", "closed"):
             for script in READERS:
                 with self.subTest(script=script, mode=mode):
-                    started = time.monotonic()
-                    result = self.run_script(
-                        script, PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}", DIAG_DB_DEADLINE_SECONDS="2",
-                        PIPE_MODE=mode,
-                    )
-
-                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertLess(time.monotonic() - started, 30)
+                    self.run_hung(script, hook, PIPE_MODE=mode)
 
     def test_readers_stop_on_time_when_the_timeout_notice_cannot_start(self) -> None:
         StateStore(self.state)._connection.close()
@@ -724,19 +761,14 @@ class DiagnosticScriptTests(unittest.TestCase):
             "_stat = os.stat\n"
             "def stat(path, *args, **kwargs):\n"
             "    if os.fspath(path) == os.environ['STATE_DB_PATH']:\n"
+            "        open(os.environ['HANG_MARK'], 'w').close()\n"
             "        time.sleep(3600)\n"
             "    return _stat(path, *args, **kwargs)\n"
             "os.stat = stat\n"
         )
         for script in READERS:
             with self.subTest(script=script):
-                started = time.monotonic()
-                result = self.run_script(
-                    script, PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}", DIAG_DB_DEADLINE_SECONDS="2"
-                )
-
-                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertLess(time.monotonic() - started, 30)
+                self.run_hung(script, hook)
 
     def test_scripts_never_import_from_the_containers_working_directory(self) -> None:
         workdir = self.tmp / "workdir-zq"
