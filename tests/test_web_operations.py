@@ -1248,10 +1248,10 @@ class LogsPageTests(unittest.TestCase):
         self.assertIn(b"/m/x.mkv", ok[2])
 
     def test_credentials_carried_in_a_configured_url_are_redacted(self) -> None:
-        secrets = cli._url_credentials("http://proxy:it's%20private@qbittorrent:8080", "", "http://plex:32400")
+        secrets = cli._url_credentials("http://proxy:it's%20pw7q@qbittorrent:8080", "", "http://plex:32400")
         handler = RingBufferHandler(10, secrets=secrets)
         try:
-            raise OSError("cannot reach http://proxy:it's%20private@qbittorrent:8080 (it's private)")
+            raise OSError("cannot reach http://proxy:it's%20pw7q@qbittorrent:8080 (it's pw7q)")
         except OSError:
             record = _record("unraid_cache_cleaner.service", logging.ERROR, "scan failed")
             record.exc_info = sys.exc_info()
@@ -1259,7 +1259,7 @@ class LogsPageTests(unittest.TestCase):
         with _serve(OperationsViewer(log_buffer=handler, clock=lambda: NOW)) as base:
             bodies = (_fetch(base + "/api/logs")[2], _fetch(base + "/logs")[2])
         for body in bodies:
-            self.assertNotIn(b"private", body)
+            self.assertNotIn(b"pw7q", body)
             self.assertNotIn(b"it's", body)
             self.assertNotIn(b"it&#x27;s", body)
 
@@ -1309,19 +1309,19 @@ class LogsPageTests(unittest.TestCase):
     def test_a_secret_that_is_the_at_sign_cannot_expose_url_credentials(self) -> None:
         handler = RingBufferHandler(10, secrets=("@",))
         handler.handle(_record("unraid_cache_cleaner.service", logging.ERROR,
-                               "cannot reach https://reader:private@proxy.example/"))
+                               "cannot reach https://reader:pw7q@proxy.example/"))
         (line,) = handler.snapshot()
-        self.assertNotIn("private", line["message"])
+        self.assertNotIn("pw7q", line["message"])
         self.assertNotIn("reader", line["message"])
 
     def test_url_user_information_with_an_apostrophe_is_redacted(self) -> None:
         handler = RingBufferHandler(10)
         handler.handle(_record("unraid_cache_cleaner.service", logging.ERROR,
-                               "cannot reach https://reader:it's-private@proxy.example/"))
+                               "cannot reach https://reader:it's-pw7q@proxy.example/"))
         with _serve(OperationsViewer(log_buffer=handler, clock=lambda: NOW)) as base:
             bodies = (_fetch(base + "/api/logs")[2], _fetch(base + "/logs")[2])
         for out in bodies:
-            self.assertNotIn(b"private", out)
+            self.assertNotIn(b"pw7q", out)
             self.assertNotIn(b"reader", out)
 
     def test_credentials_in_a_service_url_are_redacted(self) -> None:
