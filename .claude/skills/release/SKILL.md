@@ -12,7 +12,9 @@ Cut a versioned release of `unraid-cache-cleaner` end-to-end and surface the res
 
 > **Bespoke, not ported.** getrich's `release` skill drives `git-cliff` + `cliff.toml` + `scripts/release.mjs` + a deploy workflow — none of which exist here. This is a from-scratch rewrite: **stdlib-only, `gh`/`git` directly**, no changelog engine, no deploy step. Only the portable ideas were kept (preflight, release-goal gate, authored notes discipline, milestone roll, fix-forward safety).
 
-**$ARGUMENTS** — bump level (`patch` | `minor` | `major`), or `--version vX.Y.Z` for an explicit version, or `--dry-run [bump]` to preview without committing/pushing. Default: `patch`. Add `--auto-changelog` to draft the `CHANGELOG.md` section mechanically from `git log` instead of authoring the highlights by hand (opt-in; see [CHANGELOG.md](#changelogmd--authored-by-default-or---auto-changelog)). The **first** release ignores the bump arg and is always **`v1.0.0`** (owner-locked decision).
+> **How it runs.** The baseline's `/release` is a personal skill, so it takes precedence over this project skill of the same name; it follows this file because the `Release:` line of the baseline block in `AGENTS.md` names it. `$ARGUMENTS` below is what `/release` was given. The `chore(release)` commit is this project's one sanctioned direct commit to `main` (`CLAUDE.md`), so it lands with the tag below rather than through a pull request.
+
+**$ARGUMENTS** — bump level (`patch` | `minor` | `major`), or `--version vX.Y.Z` (or a bare `vX.Y.Z`) for an explicit version, or `--dry-run [bump]` to preview without committing/pushing. Default: `patch`. Add `--auto-changelog` to draft the `CHANGELOG.md` section mechanically from `git log` instead of authoring the highlights by hand (opt-in; see [CHANGELOG.md](#changelogmd--authored-by-default-or---auto-changelog)). The **first** release ignores the bump arg and is always **`v1.0.0`** (owner-locked decision).
 
 ## What a release is here
 
@@ -35,7 +37,7 @@ for arg in $ARGUMENTS; do
     --auto-changelog)  AUTO_CHANGELOG=1 ;;
     --version)         _next_ver=1 ;;         # value is the next token
     --version=*)       EXPLICIT_VERSION="${arg#--version=}" ;;
-    v[0-9]*)           [ -n "$_next_ver" ] && { EXPLICIT_VERSION="$arg"; _next_ver=""; } ;;
+    v[0-9]*)           EXPLICIT_VERSION="$arg"; _next_ver="" ;;   # after --version, or bare
   esac
 done
 # Reject a malformed explicit version before it can ever become a tag: publish.yml
@@ -216,7 +218,7 @@ Never `--force`, never `--no-verify`. The three consequential writes — the ann
 > - **This skill's `allowed-tools: Bash`** grants *bare* `Bash`, which on its own would otherwise pre-approve every command it runs — including `git push` / `git tag` / `gh release create`.
 > - **A broad local `settings.local.json` grant** (e.g. `Bash(gh release *)` or `Bash(git push:*)`) would otherwise re-permit the writes on that one machine.
 >
-> The `ask` rules override both **when they are loaded**. `tests/test_release_permissions.py` guards them: it fails if a rule is dropped or a release write is reworded out from under its rule. `Bash(git push:*)` is repository-wide, so pushes from other flows (`/implement-issue`, `/resolve-pr-threads`) also prompt once; that breadth is deliberate — a narrower release-only pattern could be dodged by rewording the push.
+> The `ask` rules override both **when they are loaded**. `tests/test_release_permissions.py` guards them: it fails if a rule is dropped or a release write is reworded out from under its rule. `Bash(git push:*)` is repository-wide, so pushes from other flows (such as `/implement` pushing its branch) also prompt once; that breadth is deliberate — a narrower release-only pattern could be dodged by rewording the push.
 >
 > **⚠️ Residual gap — launch from the repository root.** Claude Code loads `settings.json` keys only from the **cwd's** `.claude/` folder, with *no* parent-directory fallback ([permissions docs](https://code.claude.com/docs/en/permissions#settings-discovery)), whereas skills *are* discovered up the tree. So launching `claude` from a **subdirectory** would still find this skill (and its bare `allowed-tools: Bash`) but would **not** load these project-root `ask` rules — re-opening the bypass. Project-scoped `ask` rules therefore fully cover only the normal root-launch case. Closing the subdir case needs one of: tightening this skill's `allowed-tools` off bare `Bash` (**#102** — not merely optional given this gap), or replicating the three `ask` rules in user-level `~/.claude/settings.json` / managed settings (which *do* load regardless of cwd). Until then: **run `/release` from the repo root.**
 

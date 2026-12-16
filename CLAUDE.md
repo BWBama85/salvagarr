@@ -80,25 +80,27 @@ There is **no** typecheck or lint tooling (stdlib-only, minimal). The baseline `
 
 ## Git & PR workflow
 
-- **Never commit to `main`.** Feature branch (`issue-<num>-<slug>`) + PR always. The **one** sanctioned exception is the `chore(release): vX.Y.Z` commit made by the `/release` skill (see the skills list below).
+- **Never commit to `main`.** Feature branch (`issue-<num>-<slug>`) + PR always. The **one** sanctioned exception is the `chore(release): vX.Y.Z` commit made by `/release` (see the release procedure below).
 - **Semantic commits**, referencing the issue. End commit messages with:
   `Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>`
 - **Never `--no-verify`; never destructive git** (`reset --hard`, `push --force`, `clean -fd`) unless the user explicitly asks.
 - Docs ship with the change: any user/operator-facing change updates `README.md` (+ its Configuration table), `.env.example`, `contrib/unraid-cache-cleaner.xml`, and/or `docs/*` in the same PR.
 
-## Agent workflow — skills & gates (ported from the `getrich` project)
+## Agent workflow — baseline v4, hook and release procedure
 
-Hooks wired in `.claude/settings.json`:
+Work runs on the installed baseline (v4), whose block is in `AGENTS.md`:
+
+- **`/implement <issue>`** builds an issue end to end: branch, change + tests, the `Check:` line, review through `/peer-review` until every reviewer passes, PR, CI, merge.
+- **`~/.claude/baseline/bin/baseline pr <n>`** waits for the pull request's own reviewer (`PR review:` in the block) and lists its findings as threads; **`baseline answer <thread-id> <file>`** answers a thread and resolves it.
+- **`/plan`** files issues, each sized for one reviewable pull request.
+
+Hook wired in `.claude/settings.json`:
 
 - **`.claude/scripts/no-delete-guard.py`** (`PreToolUse`, `Bash`) — denies deletions that break the Deletion rule above; fails closed.
-- **`.claude/scripts/implement-issue-gate.sh`** — during a `/implement-issue` run, keeps the turn going until a PR is open or the run is declared blocked. State lives in `.claude/state/` (gitignored).
 
-Skills (`.claude/skills/`):
+Release procedure:
 
-- **`/implement-issue <num> [more nums] [hints]`** — end-to-end: preflight → codex gap-analysis → branch → implement + tests → gate → commit → `/code-review` → triage → push → PR → **file follow-up issues for all deferred work** → completion checklist. Never stops until a PR exists or it's genuinely blocked.
-- **`/resolve-pr-threads <PR#>`** — resolve bot-authored review threads after the PR is up.
-- **`/release [patch|minor|major] [--auto-changelog] | --version vX.Y.Z | --dry-run [bump]`** — cut a versioned release: preflight (on `main`, clean, in-sync, CI green on HEAD) → release-goal gate → bump `pyproject.toml` + `__init__.py` → prepend `CHANGELOG.md` (authored by default; `--auto-changelog` drafts it from `git log` via `scripts/generate_changelog.py`) → `chore(release)` commit + annotated tag on `main` (the sole sanctioned exception to never-commit-`main`) → push (tag triggers `publish.yml`, which cosign-signs the versioned image) → `gh release create` → surface the tag's GHCR publish run → roll the `Next release` milestone. First cut is `v1.0.0`. **Release checkpoint (enforced, #51):** the consequential writes are gated by tracked `permissions.ask` rules in `.claude/settings.json` — `Bash(git push:*)`, `Bash(gh release create:*)`, and every annotated-`git tag` spelling (`-a`/`--annotate`/`-m`/`--message`/`-am`/`-s`/`--sign`), guarded by `tests/test_release_permissions.py`. Since Claude Code precedence is deny→ask→allow and `ask`/`deny` apply in *every* mode (incl. `bypassPermissions`) and override any `allow` regardless of scope, each write prompts even when a broad `.claude/settings.local.json` grant or the skill's own bare-`Bash` `allowed-tools` would otherwise pre-approve it. `Bash(git push:*)` is repo-wide by design (other flows' pushes also prompt once). **Caveat:** `settings.json` keys load only from the cwd's `.claude/` (no parent-directory fallback), while skills load up the tree — so launching from a *subdirectory* discovers the skill but not these project ask rules; run `/release` from the repo root, and note the skill's `allowed-tools` tightening (#102) is what closes that subdir gap, not mere defense-in-depth.
-- Issue authoring uses the **user-level `/create-issue`** skill (11-axis gap analysis before filing).
+- **`.claude/skills/release/SKILL.md`** — this project's release procedure, named by the block's `Release:` line and followed by the baseline's `/release [patch|minor|major] [--auto-changelog] | --version vX.Y.Z | --dry-run [bump]` (the personal `/release` skill takes precedence over this project one of the same name) — cut a versioned release: preflight (on `main`, clean, in-sync, CI green on HEAD) → release-goal gate → bump `pyproject.toml` + `__init__.py` → prepend `CHANGELOG.md` (authored by default; `--auto-changelog` drafts it from `git log` via `scripts/generate_changelog.py`) → `chore(release)` commit + annotated tag on `main` (the sole sanctioned exception to never-commit-`main`) → push (tag triggers `publish.yml`, which cosign-signs the versioned image) → `gh release create` → surface the tag's GHCR publish run → roll the `Next release` milestone. First cut is `v1.0.0`. **Release checkpoint (enforced, #51):** the consequential writes are gated by tracked `permissions.ask` rules in `.claude/settings.json` — `Bash(git push:*)`, `Bash(gh release create:*)`, and every annotated-`git tag` spelling (`-a`/`--annotate`/`-m`/`--message`/`-am`/`-s`/`--sign`), guarded by `tests/test_release_permissions.py`. Since Claude Code precedence is deny→ask→allow and `ask`/`deny` apply in *every* mode (incl. `bypassPermissions`) and override any `allow` regardless of scope, each write prompts even when a broad `.claude/settings.local.json` grant or the skill's own bare-`Bash` `allowed-tools` would otherwise pre-approve it. `Bash(git push:*)` is repo-wide by design (other flows' pushes also prompt once). **Caveat:** `settings.json` keys load only from the cwd's `.claude/` (no parent-directory fallback), while skills load up the tree — so launching from a *subdirectory* discovers the skill but not these project ask rules; run `/release` from the repo root, and note the skill's `allowed-tools` tightening (#102) is what closes that subdir gap, not mere defense-in-depth.
 
 ## Release goals — milestones
 
@@ -107,7 +109,7 @@ Follow-up / planned work is milestoned:
 - **`Next release`** — slices/dependencies of the current release goal. Add the **`release-blocker`** label when the goal is genuinely incomplete without the item.
 - **`Backlog`** — tangential, speculative, or post-cut work.
 
-Every filed issue gets exactly one milestone (`/implement-issue` step 12 enforces this).
+Every filed issue gets exactly one milestone.
 
 ## Environment notes
 
