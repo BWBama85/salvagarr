@@ -1390,6 +1390,43 @@ class DiagnosticScriptTests(unittest.TestCase):
         self.assertNotIn("no report at", result.stdout)
         self.assertIn("audit INCOMPLETE", result.stdout)
 
+    def test_disk_space_audit_is_incomplete_when_a_report_read_would_block(self) -> None:
+        StateStore(self.state)._connection.close()
+        (self.config / "last-run.json").write_text(json.dumps({
+            "started_at": 1.5, "finished_at": 2.5, "dry_run": True, "watch_roots": [str(self.data)],
+            "torrent_count": 0, "protected_dir_count": 0, "tracked_file_count": 0, "scanned_file_count": 0,
+            "orphan_candidate_count": 0, "eligible_count": 0, "actions": [], "warnings": [], "errors": [],
+        }))
+        hook = self.tmp / "hook"
+        hook.mkdir()
+        # The first read returns the whole, valid report; the next would block (None).
+        (hook / "sitecustomize.py").write_text(
+            "import os\n"
+            "_fdopen = os.fdopen\n"
+            "class _Stalls:\n"
+            "    def __init__(self, fh):\n"
+            "        self._fh = fh\n"
+            "        self._reads = 0\n"
+            "    def __getattr__(self, name):\n"
+            "        return getattr(self._fh, name)\n"
+            "    def __enter__(self):\n"
+            "        return self\n"
+            "    def __exit__(self, *exc):\n"
+            "        return self._fh.__exit__(*exc)\n"
+            "    def read(self, size=-1):\n"
+            "        self._reads += 1\n"
+            "        return self._fh.read(size) if self._reads == 1 else None\n"
+            "def fdopen(*args, **kwargs):\n"
+            "    return _Stalls(_fdopen(*args, **kwargs))\n"
+            "os.fdopen = fdopen\n"
+        )
+
+        result = self.run_script("disk-space-audit.sh", PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}")
+
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("could not read the existing report", result.stdout)
+        self.assertIn("audit INCOMPLETE", result.stdout)
+
     def test_disk_space_audit_looks_up_nothing_for_a_refused_database_uri(self) -> None:
         (self.config / "last-run.json").write_text(json.dumps({
             "started_at": 1.5, "finished_at": 2.5, "dry_run": True, "watch_roots": [str(self.data)],

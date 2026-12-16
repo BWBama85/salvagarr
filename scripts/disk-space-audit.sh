@@ -428,11 +428,14 @@ if fd is not None:
                 # exhaust the container's memory.
                 raise ValueError("larger than this audit reads")
             # The file can still grow after fstat: never read past the limit. A read can
-            # return fewer bytes than asked, so the reads loop until the allowance is used.
+            # return fewer bytes than asked, so the reads loop until the allowance is used
+            # or the file ends (b""). None is a read that would block: a failure, not an end.
             chunks, allowance = [], REPORT_MAX_BYTES + 1
             while allowance:
                 chunk = fh.read(allowance)
-                if not chunk:
+                if chunk is None:
+                    raise BlockingIOError("the report read would block")
+                if chunk == b"":
                     break
                 chunks.append(chunk)
                 allowance -= len(chunk)
