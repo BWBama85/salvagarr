@@ -116,8 +116,10 @@ try:
     from unraid_cache_cleaner.qbittorrent import QbittorrentClient
     from unraid_cache_cleaner.service import CleanerService
     from unraid_cache_cleaner.state import StateExtractionLedger, StateStore
-except (ImportError, AttributeError, TypeError) as exc:
-    # Only the class: the message can name the package's files.
+    create_directories = Config.ensure_directories
+except Exception as exc:
+    # Any failure here means the package does not match. Only the class is shown:
+    # the message can name the package's files.
     sys.exit(f"ERROR: this container's cleaner package does not match the script ({type(exc).__name__}).")
 
 # A path that could hold a URL, and so a credential (":", "?", "@" or "=" in it, or
@@ -218,7 +220,6 @@ def _recording_eligible(self, now, *, orphan_grace_seconds, min_file_age_seconds
 
 StateStore.get_eligible_candidates = _recording_eligible
 
-create_directories = Config.ensure_directories
 try:
     # Loaded as the scan command loads it, so a configuration that stops the scan
     # command is a scan failure here too; its directories are created only once the

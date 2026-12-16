@@ -1863,22 +1863,37 @@ class DiagnosticScriptTests(unittest.TestCase):
                 self.assertIn("candidates", tables)
 
     def test_fresh_check_names_no_package_file_when_the_package_does_not_match(self) -> None:
-        hook = self.tmp / "hook"
-        hook.mkdir()
-        # The installed package lacks a name the scan imports; the ImportError's text
-        # names the module's file.
-        (hook / "sitecustomize.py").write_text(
-            "import unraid_cache_cleaner.state as state\n"
-            "del state.StateExtractionLedger\n"
-        )
+        cases = {
+            # The installed package lacks a name the scan imports; the error's text names
+            # the module's file.
+            "ImportError": "import unraid_cache_cleaner.state as state\ndel state.StateExtractionLedger\n",
+            # An older Config without the method the scan disables and restores.
+            "AttributeError": "from unraid_cache_cleaner.config import Config\ndel Config.ensure_directories\n",
+            # A scan module that does not even compile.
+            "SyntaxError": (
+                "import sys\n"
+                "class _Broken:\n"
+                "    def find_spec(self, name, path=None, target=None):\n"
+                "        if name == 'unraid_cache_cleaner.extractor':\n"
+                "            raise SyntaxError('invalid syntax', ('/pkg-zq/extractor.py', 1, 1, 'x'))\n"
+                "sys.meta_path.insert(0, _Broken())\n"
+            ),
+        }
+        for kind, body in cases.items():
+            with self.subTest(kind=kind):
+                hook = self.tmp / f"hook-{kind}"
+                hook.mkdir()
+                (hook / "sitecustomize.py").write_text(body)
 
-        result = self.run_script(
-            "fresh-check.sh", WATCH_PATHS=str(self.data), PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}"
-        )
+                result = self.run_script(
+                    "fresh-check.sh", WATCH_PATHS=str(self.data), PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}"
+                )
 
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("package does not match the script (ImportError)", result.stdout + result.stderr)
-        self.assertNotIn(str(REPO / "src"), result.stdout + result.stderr)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"package does not match the script ({kind})", result.stdout + result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                for path in (str(REPO / "src"), "pkg-zq"):
+                    self.assertNotIn(path, result.stdout + result.stderr)
 
     def test_fresh_check_hides_a_scheme_relative_root(self) -> None:
         result = self.run_script("fresh-check.sh", WATCH_PATHS=f"{self.data},//tracker.example/dl?token=sr-secret")
