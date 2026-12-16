@@ -31,7 +31,10 @@ Resolve `$ARGUMENTS` up front so the goal gate (dry-run skip) and version comput
 setopt sh_word_split 2>/dev/null || true    # zsh: split $ARGUMENTS on spaces like bash
 LEVEL="patch"; EXPLICIT_VERSION=""; DRY_RUN=0; AUTO_CHANGELOG=0; _next_ver=""
 for arg in $ARGUMENTS; do
-  if [ -n "$_next_ver" ]; then EXPLICIT_VERSION="$arg"; _next_ver=""; continue; fi   # the --version value
+  if [ -n "$_next_ver" ]; then   # the --version value: never another flag
+    printf '%s' "$arg" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "ERROR: --version needs vX.Y.Z (got '$arg')"; exit 1; }
+    EXPLICIT_VERSION="$arg"; _next_ver=""; continue
+  fi
   case "$arg" in
     patch|minor|major) LEVEL="$arg" ;;
     --dry-run)         DRY_RUN=1 ;;
@@ -106,7 +109,7 @@ Uses `LEVEL` / `EXPLICIT_VERSION` from **Parse the invocation**. `--version vX.Y
 
 ```bash
 # Newest existing release tag (vMAJOR.MINOR.PATCH only).
-LATEST="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)"
+LATEST="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)"
 if [ -z "$LATEST" ] && [ -n "$EXPLICIT_VERSION" ] && [ "$EXPLICIT_VERSION" != "v1.0.0" ]; then
   echo "ERROR: the first cut is always v1.0.0 (got '$EXPLICIT_VERSION')"; exit 1
 fi
@@ -156,7 +159,7 @@ Prepend a new section to `CHANGELOG.md` (create the file on the first cut). Form
 **Gather the window first — don't write from memory.** For the first cut there is no previous tag, so summarize the project to date from merged PRs; afterwards the range is `<previous tag>..HEAD`:
 
 ```bash
-PREV="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)"
+PREV="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)"
 RANGE="${PREV:+$PREV..}HEAD"
 git log $RANGE --no-merges --pretty='- %s (%h)'    # the raw commit list
 gh pr list --state merged --base main --limit 60 --json number,title \
