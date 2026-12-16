@@ -117,7 +117,8 @@ try:
     from unraid_cache_cleaner.service import CleanerService
     from unraid_cache_cleaner.state import StateExtractionLedger, StateStore
 except (ImportError, AttributeError, TypeError) as exc:
-    sys.exit(f"ERROR: this container's cleaner package does not match the script: {exc}")
+    # Only the class: the message can name the package's files.
+    sys.exit(f"ERROR: this container's cleaner package does not match the script ({type(exc).__name__}).")
 
 # A path that could hold a URL, and so a credential (":", "?", "@" or "=" in it, or
 # a leading "//"), is never shown; a real name with those characters is hidden too.
@@ -230,9 +231,10 @@ try:
     configure_logging(config.log_level)
     logging.disable(logging.CRITICAL)
     text_db = str(config.state_db_path)
-    if text_db == ":memory:" or re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", text_db):
+    if text_db == ":memory:" or text_db.startswith("file:"):
         # A private in-memory database (or a SQLite URI) is not the service's state:
-        # the preview would start from nothing and lose its updates on exit.
+        # the preview would start from nothing and lose its updates on exit. Any other
+        # name with a colon (cache:state.sqlite3) is a file, as the service opens it.
         sys.exit("REFUSING TO RUN: STATE_DB_PATH must be the service's database file, not :memory: or a URI.")
     if not config.watch_paths:
         # Inferred roots come from qBittorrent's replies, which this check would then

@@ -1849,12 +1849,36 @@ class DiagnosticScriptTests(unittest.TestCase):
                 self.assertNotIn("would delete", result.stdout)
 
     def test_fresh_check_accepts_a_relative_database_name_with_a_colon(self) -> None:
-        result = self.run_script(
-            "fresh-check.sh", cwd=self.config, WATCH_PATHS=str(self.data), STATE_DB_PATH="2026:state.sqlite3"
+        for name in ("2026:state.sqlite3", "cache:state.sqlite3"):
+            with self.subTest(name=name):
+                result = self.run_script(
+                    "fresh-check.sh", cwd=self.config, WATCH_PATHS=str(self.data), STATE_DB_PATH=name
+                )
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                # The file the service itself opens for that setting.
+                conn = sqlite3.connect(self.config / name)
+                tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+                conn.close()
+                self.assertIn("candidates", tables)
+
+    def test_fresh_check_names_no_package_file_when_the_package_does_not_match(self) -> None:
+        hook = self.tmp / "hook"
+        hook.mkdir()
+        # The installed package lacks a name the scan imports; the ImportError's text
+        # names the module's file.
+        (hook / "sitecustomize.py").write_text(
+            "import unraid_cache_cleaner.state as state\n"
+            "del state.StateExtractionLedger\n"
         )
 
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue((self.config / "2026:state.sqlite3").exists())
+        result = self.run_script(
+            "fresh-check.sh", WATCH_PATHS=str(self.data), PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}"
+        )
+
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("package does not match the script (ImportError)", result.stdout + result.stderr)
+        self.assertNotIn(str(REPO / "src"), result.stdout + result.stderr)
 
     def test_fresh_check_hides_a_scheme_relative_root(self) -> None:
         result = self.run_script("fresh-check.sh", WATCH_PATHS=f"{self.data},//tracker.example/dl?token=sr-secret")
