@@ -192,7 +192,7 @@ The service will not use container-local unauthenticated access. Configure WebUI
 
 ## Troubleshooting
 
-Four scripts in [`scripts/`](../scripts) help diagnose a cleaner that connects to qBittorrent but flags the wrong files (or nothing). Run them on the Unraid server. None of them delete anything. `why-not-eligible.sh` performs no cleanup and opens the state database read-only, though SQLite may create its `-wal`/`-shm` sidecar files beside it. It runs the cleaner's own code inside its container, so use it with an image from the same release.
+Five scripts in [`scripts/`](../scripts) help diagnose a cleaner that connects to qBittorrent but flags the wrong files (or nothing). Run them on the Unraid server. None of them delete anything. `why-not-eligible.sh` and `disk-space-audit.sh` perform no cleanup and open the state database read-only, though SQLite may create its `-wal`/`-shm` sidecar files beside it. They run the cleaner's own code inside its container, so use them with an image from the same release.
 
 | Script | What it checks |
 | --- | --- |
@@ -200,6 +200,7 @@ Four scripts in [`scripts/`](../scripts) help diagnose a cleaner that connects t
 | `diagnose-unraid.sh` | Queries the qBittorrent API from inside the cleaner container and reports whether any flagged orphan is actually a live torrent. |
 | `fresh-check.sh` | Forces a fresh dry-run, prints what it would delete, and shows hardlink counts so you can see whether deleting each file is safe. Refuses to run unless `DRY_RUN=true`. |
 | `why-not-eligible.sh` | For candidates that never become eligible: evaluates the grace-window and file-age predicates separately per candidate from the state database, and compares the stored mtime with the file's live mtime. Stored and configured paths (`STATE_DB_PATH`, `REPORT_PATH`) are shown only with `SHOW_PATHS=1`. |
+| `disk-space-audit.sh` | Accounts for what the cleaner is set to do and what it tracks: the cleaner's effective cleanup settings (no credentials or URLs), and from its state database the orphan candidates it tracks and lifetime counts of deleted orphan files, removed empty directories and dry-run previews. Stored and configured paths (`STATE_DB_PATH`, `REPORT_PATH`) are shown only with `SHOW_PATHS=1`. |
 
 Common real-world causes of a broken or misleading run:
 

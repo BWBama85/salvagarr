@@ -30,17 +30,34 @@ REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
 # The read-only reports: every one makes the same promises (read-only, no secret
 # or unrequested path shown, a deadline), checked by the shared tests below.
-READERS = ("why-not-eligible.sh",)
+READERS = ("why-not-eligible.sh", "disk-space-audit.sh")
 
 FAKE_DOCKER = """#!{python}
 import os, re, subprocess, sys
 args = sys.argv[1:]
-if args.pop(0) != "exec":
-    sys.exit("fake docker: only exec is supported")
+cmd = args.pop(0)
+if cmd == "inspect":
+    if os.environ.get("FAKE_STATE_FAIL") and any("RestartCount" in a for a in args):
+        sys.exit(1)
+    replaced = os.environ.get("FAKE_REPLACED_MARK")
+    if replaced and os.path.exists(replaced) and len(args[-1]) == 64:
+        sys.exit(1)  # the old ID is gone
+    if replaced and os.environ.get("FAKE_REPLACE_ON_STATE") and any("RestartCount" in a for a in args):
+        open(replaced, "w").close()  # recreated right after this state line
+    if "{{{{.Id}}}}" in args:
+        print("c" * 64)
+    sys.exit(0)
+if cmd != "exec":
+    sys.exit(f"fake docker: unsupported {{cmd}}")
 env = dict(os.environ)
 # The scripts run "python3 [-I] [-B] - [arguments]" in the container and pass it
 # nothing through docker exec's own options, so those are not interpreted here.
 at = args.index("python3")
+target = args[at - 1]  # container name or ID
+replaced = os.environ.get("FAKE_REPLACED_MARK")
+if replaced and os.path.exists(replaced) and len(target) == 64:
+    # The container was recreated under its name: its old ID is gone.
+    sys.exit("Error: No such container")
 command = args[at:]
 # python3 with -I and -B, alone or clustered (-IB), reading its script from "-".
 dash = command.index("-")
@@ -324,10 +341,16 @@ class DiagnosticScriptTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 for secret in ("label-secret", "msg-secret", "ts-secret"):
                     self.assertNotIn(secret, result.stdout + result.stderr)
+                if script == "disk-space-audit.sh":
+                    # Counted by the audit's own fixed labels.
+                    self.assertRegex(result.stdout, r"orphan files deleted\s+1\s+7\.00 B")
+                    self.assertRegex(result.stdout, r"empty directories removed\s+1")
 
     def test_non_numeric_candidate_fields_are_failures_without_their_value(self) -> None:
         now = time.time()
         StateStore(self.state)._connection.close()
+        for i in range(12):  # push the malformed rows out of the audit's top-ten lists
+            self.seed_candidate(self.data / f"big{i}.mkv", size=10**9, mtime=now - 10**6, first_seen=now - 10**6)
         conn = sqlite3.connect(self.state)
         with conn:
             conn.execute(
@@ -377,6 +400,17 @@ class DiagnosticScriptTests(unittest.TestCase):
 
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(str(self.data / "neg.mkv"), result.stdout)
+
+    def test_disk_space_audit_refuses_a_negative_action_size(self) -> None:
+        store = StateStore(self.state)
+        store.record_actions([ActionRecord(path=self.data / "a", action="delete", status="deleted", size=-5, message="")],
+                             time.time())
+        store._connection.close()
+
+        result = self.run_script("disk-space-audit.sh")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"action for {self.data / 'a'}", result.stdout)
 
     def test_readers_refuse_a_fractional_candidate_size(self) -> None:
         now = time.time()
@@ -499,9 +533,17 @@ class DiagnosticScriptTests(unittest.TestCase):
         self.assertIn(f"{self.data / 'bad.mkv'}: malformed mtime", result.stdout)
         self.assertRegex(result.stdout, rf"\[blocked\]\s+1\.00 B  {re.escape(str(healthy))}")
 
+        result = self.run_script("disk-space-audit.sh")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"candidate {self.data / 'bad.mkv'}", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
     def test_a_threshold_beyond_sqlite_integers_is_reported_not_fatal(self) -> None:
         now = time.time()
-        StateStore(self.state)._connection.close()
+        store = StateStore(self.state)
+        store.record_actions([ActionRecord(path=self.data / "x", action="delete", status="deleted", size=4,
+                                           message="")], now)
+        store._connection.close()
         self.seed_candidate(self.data / "a.mkv", size=1, mtime=now, first_seen=now)
         for value in (str(2**63), "9" * 400):
             for script in READERS:
@@ -511,6 +553,9 @@ class DiagnosticScriptTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertNotIn("Traceback", result.stderr)
                     self.assertIn("outside SQLite's integer range", result.stdout)
+                    if script == "disk-space-audit.sh":
+                        # The lifetime counts need no threshold.
+                        self.assertRegex(result.stdout, r"orphan files deleted\s+1\s+4\.00 B")
 
     def test_why_not_eligible_gives_no_verdict_the_service_cannot_reach(self) -> None:
         StateStore(self.state)._connection.close()
@@ -861,6 +906,10 @@ class DiagnosticScriptTests(unittest.TestCase):
         self.assertIn(f"[ELIGIBLE]", result.stdout)
         self.assertIn("passing BOTH (eligible):    1", result.stdout)
 
+        result = self.run_script("disk-space-audit.sh", LATE_PATH=str(self.data / "late-b.mkv"), **env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("eligible right now:        2", result.stdout)
+
     def test_why_not_eligible_fails_on_an_unreadable_database(self) -> None:
         self.state.write_text("not a database")
 
@@ -902,6 +951,140 @@ class DiagnosticScriptTests(unittest.TestCase):
                     )
 
                     self.assertNotIn(str(self.config), result.stdout + result.stderr)
+
+    # -- disk-space-audit.sh ---------------------------------------------------
+
+    def test_disk_space_audit_withholds_totals_on_a_malformed_action_size(self) -> None:
+        store = StateStore(self.state)
+        store.record_actions([ActionRecord(path=self.data / "x", action="delete", status="deleted", size=1, message="")],
+                             time.time())
+        store._connection.execute("UPDATE actions SET size = 'size-secret'")
+        store._connection.commit()
+        store._connection.close()
+
+        result = self.run_script("disk-space-audit.sh")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("size-secret", result.stdout + result.stderr)
+        self.assertIn("totals withheld", result.stdout)
+        self.assertIn(f"action for {self.data / 'x'}", result.stdout)
+        self.assertNotIn("orphan files deleted", result.stdout)
+
+    def test_disk_space_audit_fails_on_a_query_error(self) -> None:
+        StateStore(self.state)._connection.close()
+        conn = sqlite3.connect(self.state)
+        with conn:
+            conn.execute("DROP TABLE actions")
+        conn.close()
+
+        result = self.run_script("disk-space-audit.sh")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("could not read the state database", result.stdout)
+        self.assertNotIn("audit complete", result.stdout)
+
+    def test_disk_space_audit_withholds_totals_on_an_invalid_action_path(self) -> None:
+        store = StateStore(self.state)
+        store.record_actions([ActionRecord(path=Path("relative-secret/x"), action="delete", status="deleted",
+                                           size=1, message="")], time.time())
+        store._connection.close()
+
+        result = self.run_script("disk-space-audit.sh")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("relative-secret", result.stdout + result.stderr)
+        self.assertIn("totals withheld", result.stdout)
+
+    def test_disk_space_audit_lifetime_totals_do_not_overflow(self) -> None:
+        store = StateStore(self.state)
+        big = 2**62
+        store.record_actions([
+            ActionRecord(path=self.data / f"f{i}", action="delete", status="would_delete", size=big, message="")
+            for i in range(3)
+        ], time.time())
+        store._connection.close()
+
+        result = self.run_script("disk-space-audit.sh")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"dry-run previews \(one per eligible file per scan\)\s+3\s")
+
+    def test_disk_space_audit_reports_a_doubly_malformed_row_once(self) -> None:
+        StateStore(self.state)._connection.close()
+        conn = sqlite3.connect(self.state)
+        with conn:
+            conn.execute("INSERT INTO candidates VALUES ('relative/x.mkv', 'text', 1, 1, 1)")
+            conn.execute("INSERT INTO candidates VALUES (CAST(x'2fff' AS TEXT), 'text', 1, 1, 1)")
+        conn.close()
+
+        result = self.run_script("disk-space-audit.sh")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.count("!! candidate"), 2, result.stdout)
+
+    def test_disk_space_audit_reports_settings_and_candidates(self) -> None:
+        now = time.time()
+        StateStore(self.state)._connection.close()
+        self.seed_candidate(self.data / "old.mkv", size=300, mtime=now - 999999, first_seen=now - 999999)
+        self.seed_candidate(self.data / "new.mkv", size=7, mtime=now, first_seen=now)
+
+        result = self.run_script(
+            "disk-space-audit.sh",
+            WEB_ALLOWED_ORIGINS="http://origin-user:origin-secret@host",
+            WEB_ACTION_TOKEN="web-token-secret",
+            EXCLUDED_GLOBS="*.part,http://u:glob-secret@host/x,*https://h/dl?keys=public,glob-secret-token",
+            WATCH_PATHS="//tracker.example/dl?token=wp2-secret,https://h/dl?key=first,wp3-tail",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        out = result.stdout
+        for secret in ("hunter2", "tok-secret", "plexuser", "line-two-secret", "line-one", "hook-secret",
+                       "discord.example", "qbit-login-name", "origin-secret", "web-token-secret",
+                       "glob-secret", "wp2-secret", "wp3-tail"):
+            self.assertNotIn(secret, out)
+        self.assertIn("orphan_grace_seconds", out)
+        self.assertRegex(out, r"excluded_globs\s+\d+ patterns \(not shown\)")
+        self.assertIn("orphan candidates tracked: 2  totalling 307.00 B", out)
+        self.assertIn("eligible right now:        1  totalling 300.00 B", out)
+        self.assertIn(str(self.data / "old.mkv"), out)
+        self.assertIn("audit complete -- no cleanup performed", out)
+
+    def test_disk_space_audit_first_run_without_a_database(self) -> None:
+        result = self.run_script("disk-space-audit.sh")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"no state database at {self.state}\n", result.stdout)
+        self.assertFalse(self.state.exists())
+        self.assertIn("audit complete", result.stdout)
+
+    def test_disk_space_audit_is_incomplete_when_a_host_check_fails(self) -> None:
+        cases = {"container state": {"FAKE_STATE_FAIL": "1"}}
+        for name, extra in cases.items():
+            with self.subTest(name=name):
+                result = self.run_script("disk-space-audit.sh", **extra)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("audit INCOMPLETE", result.stdout)
+                self.assertNotIn("audit complete", result.stdout)
+
+    def test_disk_space_audit_is_incomplete_on_an_unreadable_database(self) -> None:
+        self.state.write_text("not a database")
+
+        result = self.run_script("disk-space-audit.sh")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("could not read the state database", result.stdout)
+        self.assertIn("audit INCOMPLETE", result.stdout)
+
+    def test_disk_space_audit_never_mixes_a_recreated_container_into_its_report(self) -> None:
+        mark = self.tmp / "replaced"
+
+        result = self.run_script("disk-space-audit.sh", FAKE_REPLACED_MARK=str(mark), FAKE_REPLACE_ON_STATE="1")
+
+        self.assertTrue(mark.exists())
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("### 2.", result.stdout)
+        self.assertIn("audit INCOMPLETE", result.stdout)
 
 
 if __name__ == "__main__":
