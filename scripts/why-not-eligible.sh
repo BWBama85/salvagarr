@@ -38,7 +38,9 @@ echo
 # python3 -I: isolated mode, so the container's working directory (which an operator
 # can point at a download folder) and PYTHON* variables never decide what is imported.
 # -B: no bytecode is written beside the image's package, so this report writes nothing.
-docker exec -i -e SHOW_PATHS="${SHOW_PATHS:-}" "${CONTAINER}" python3 -I -B - <<'PY'
+# The host's SHOW_PATHS reaches the analysis as its one argument, not through
+# docker exec's environment options.
+docker exec -i "${CONTAINER}" python3 -I -B - "${SHOW_PATHS:-}" <<'PY'
 import math, os, re, sqlite3, stat, sys, threading, time
 
 # Any filesystem call can block on a hung mount or a FIFO swapped in at a path this
@@ -194,7 +196,7 @@ def path_ok(value):
 # operator asks (SHOW_PATHS=1): a URL pasted into WATCH_PATHS can leave a credential
 # fragment that the service saved as a root, and nothing in the stored text tells it
 # apart from a real folder.
-SHOW_PATHS = os.environ.get("SHOW_PATHS") == "1"
+SHOW_PATHS = sys.argv[1:] == ["1"]
 
 def show(path):
     return display(path) if SHOW_PATHS else "<path not shown; SHOW_PATHS=1 shows it>"

@@ -38,42 +38,22 @@ args = sys.argv[1:]
 if args.pop(0) != "exec":
     sys.exit("fake docker: only exec is supported")
 env = dict(os.environ)
-
-
-def set_env(assignment):
-    key, _, value = assignment.partition("=")
-    env[key] = value
-
-
-# docker exec's options: -i/--interactive and -e/--env, short ones alone or in a
-# cluster (-ie KEY=V, -eKEY=V). Any other fails the test loudly.
-while args and args[0].startswith("-"):
-    flag = args.pop(0)
-    if flag.startswith("--"):
-        name, eq, value = flag[2:].partition("=")
-        if name == "env":
-            set_env(value if eq else args.pop(0))
-        elif name != "interactive" or eq:
-            sys.exit(f"fake docker: unsupported exec option {{flag}}")
-        continue
-    for i, letter in enumerate(flag[1:], 1):
-        if letter == "e":
-            set_env(flag[i + 1:] or args.pop(0))
-            break
-        if letter != "i":
-            sys.exit(f"fake docker: unsupported exec option {{flag}}")
-args.pop(0)  # container name or ID
+# The scripts run "python3 [-I] [-B] - [arguments]" in the container and pass it
+# nothing through docker exec's own options, so those are not interpreted here.
+at = args.index("python3")
+command = args[at:]
 # python3 with -I and -B, alone or clustered (-IB), reading its script from "-".
-options = args[1:-1]
-if args[0] != "python3" or args[-1] != "-" or not all(re.fullmatch("-[IB]+", a) for a in options):
-    sys.exit(f"fake docker: unsupported command {{args}}")
+dash = command.index("-")
+options = command[1:dash]
+if not all(re.fullmatch("-[IB]+", a) for a in options):
+    sys.exit(f"fake docker: unsupported command {{command}}")
 letters = "".join(a[1:] for a in options)
 script = sys.stdin.read()
 if "I" in letters:
     # Isolated mode, as far as these tests allow: the package and the test hooks
     # still come from PYTHONPATH, but the working directory is never searched.
     script = "import sys as _s; _s.path[:] = [p for p in _s.path if p not in ('', '.')]; del _s\\n" + script
-args = ["python3"] + (["-B"] if "B" in letters else []) + ["-"]
+args = ["python3"] + (["-B"] if "B" in letters else []) + ["-"] + command[dash + 1:]
 args[0] = sys.executable
 sys.exit(subprocess.run(args, env=env, input=script, text=True).returncode)
 """
@@ -135,23 +115,17 @@ class DiagnosticScriptTests(unittest.TestCase):
             raise
         return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
 
-    def test_fake_docker_reads_combined_flags(self) -> None:
+    def test_fake_docker_reads_python_flags_and_arguments(self) -> None:
         docker = str(self.tmp / "bin" / "docker")
-        probe = "import os, sys; print(os.environ.get('PROBE'), sys.flags.dont_write_bytecode, '' in sys.path)"
-        for exec_flags, python_flags in (
-            (["-i", "-e", "PROBE=x"], ["-I", "-B"]),
-            (["-ie", "PROBE=x"], ["-IB"]),
-            (["-iePROBE=x"], ["-BI"]),
-            (["--interactive", "--env=PROBE=x"], ["-I", "-B"]),
-            (["-i", "--env", "PROBE=x"], ["-IB"]),
-        ):
-            with self.subTest(exec_flags=exec_flags, python_flags=python_flags):
+        probe = "import sys; print(sys.argv[1:], sys.flags.dont_write_bytecode, '' in sys.path)"
+        for python_flags in (["-I", "-B"], ["-IB"], ["-BI"]):
+            with self.subTest(python_flags=python_flags):
                 result = subprocess.run(
-                    [docker, "exec", *exec_flags, "c", "python3", *python_flags, "-"],
+                    [docker, "exec", "-i", "c", "python3", *python_flags, "-", "x"],
                     input=probe, env=self.env, capture_output=True, text=True, timeout=60,
                 )
 
-                self.assertEqual(result.stdout.split(), ["x", "1", "False"], result.stderr)
+                self.assertEqual(result.stdout.split(), ["['x']", "1", "False"], result.stderr)
 
     def seed_candidate(self, path: Path, *, size: int, mtime: float, first_seen: float) -> None:
         conn = sqlite3.connect(self.state)
