@@ -970,6 +970,28 @@ class DiagnosticScriptTests(unittest.TestCase):
         self.assertIn(f"action for {self.data / 'x'}", result.stdout)
         self.assertNotIn("orphan files deleted", result.stdout)
 
+    def test_disk_space_audit_refuses_a_negative_candidate_timestamp(self) -> None:
+        now = time.time()
+        for column in ("mtime", "first_seen", "last_seen"):
+            with self.subTest(column=column):
+                db = self.config / f"negative-{column}.sqlite3"
+                StateStore(db)._connection.close()
+                values = {"mtime": now, "first_seen": now, "last_seen": now, column: -1}
+                conn = sqlite3.connect(db)
+                with conn:
+                    conn.execute(
+                        "INSERT INTO candidates (path, size, mtime, first_seen, last_seen) VALUES (?, 5, ?, ?, ?)",
+                        (str(self.data / f"{column}.mkv"), values["mtime"], values["first_seen"], values["last_seen"]),
+                    )
+                conn.close()
+
+                result = self.run_script("disk-space-audit.sh", STATE_DB_PATH=str(db))
+
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"candidate {self.data / f'{column}.mkv'}: a malformed field", result.stdout)
+                self.assertIn("totals withheld", result.stdout)
+                self.assertNotIn("orphan candidates tracked:", result.stdout)
+
     def test_disk_space_audit_fails_on_a_query_error(self) -> None:
         StateStore(self.state)._connection.close()
         conn = sqlite3.connect(self.state)

@@ -331,7 +331,8 @@ elif state_present:
                 "OR typeof(mtime) NOT IN ('integer', 'real') OR typeof(first_seen) NOT IN ('integer', 'real') "
                 "OR typeof(last_seen) NOT IN ('integer', 'real') "
                 "OR abs(mtime) > 1.7976931348623157e308 OR abs(first_seen) > 1.7976931348623157e308 "
-                "OR abs(last_seen) > 1.7976931348623157e308 FROM candidates")
+                "OR abs(last_seen) > 1.7976931348623157e308 "
+                "OR mtime < 0 OR first_seen < 0 OR last_seen < 0 FROM candidates")
                 if r[1] or not path_ok(r[0])]
             counted = ("((action = 'delete' AND status IN ('deleted', 'would_delete')) "
                        "OR (action = 'rmdir' AND status = 'deleted'))")
