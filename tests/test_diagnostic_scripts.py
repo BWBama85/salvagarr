@@ -1135,7 +1135,8 @@ class DiagnosticScriptTests(unittest.TestCase):
         hook = self.tmp / "hook"
         hook.mkdir()
         reads = self.tmp / "reads.log"
-        # fstat reports the size the file had before it grew; every read's size is logged.
+        # fstat reports the size the file had before it grew; after every read, the
+        # descriptor's offset (how far the file has really been read) is logged.
         (hook / "sitecustomize.py").write_text(
             "import os, stat\n"
             "_fdopen = os.fdopen\n"
@@ -1149,9 +1150,10 @@ class DiagnosticScriptTests(unittest.TestCase):
             "    def __exit__(self, *exc):\n"
             "        return self._fh.__exit__(*exc)\n"
             "    def read(self, size=-1):\n"
+            "        data = self._fh.read(size)\n"
             "        with open(os.environ['READ_LOG'], 'a') as log:\n"
-            "            log.write(f'{size}\\n')\n"
-            "        return self._fh.read(size)\n"
+            "            log.write(f'{os.lseek(self._fh.fileno(), 0, os.SEEK_CUR)}\\n')\n"
+            "        return data\n"
             "def fdopen(*args, **kwargs):\n"
             "    return _Logged(_fdopen(*args, **kwargs))\n"
             "os.fdopen = fdopen\n"
@@ -1173,9 +1175,9 @@ class DiagnosticScriptTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("could not read the existing report", result.stdout)
         self.assertIn("orphan candidates tracked: 1  totalling 3.00 B", result.stdout)
-        sizes = [int(line) for line in reads.read_text().split()]
-        self.assertTrue(sizes)
-        self.assertTrue(all(0 <= size <= 64 * 1024 * 1024 + 1 for size in sizes), sizes)
+        offsets = [int(line) for line in reads.read_text().split()]
+        self.assertTrue(offsets)
+        self.assertLessEqual(max(offsets), 64 * 1024 * 1024 + 1, offsets)
 
     def test_disk_space_audit_reports_a_doubly_malformed_row_once(self) -> None:
         StateStore(self.state)._connection.close()

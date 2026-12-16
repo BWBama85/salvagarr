@@ -418,7 +418,8 @@ except OSError as exc:
 if fd is not None:
     # The report exists: from here on any error at all makes the audit incomplete.
     try:
-        with os.fdopen(fd, "rb") as fh:
+        # Unbuffered, so no read-ahead fetches past the limit below.
+        with os.fdopen(fd, "rb", buffering=0) as fh:
             info = os.fstat(fh.fileno())
             if not stat.S_ISREG(info.st_mode):
                 raise ValueError("not a regular file")
@@ -426,8 +427,16 @@ if fd is not None:
                 # Read whole, a file this large (a media file at REPORT_PATH, say) could
                 # exhaust the container's memory.
                 raise ValueError("larger than this audit reads")
-            # The file can still grow after fstat: never read past the limit.
-            data = fh.read(REPORT_MAX_BYTES + 1)
+            # The file can still grow after fstat: never read past the limit. A read can
+            # return fewer bytes than asked, so the reads loop until the allowance is used.
+            chunks, allowance = [], REPORT_MAX_BYTES + 1
+            while allowance:
+                chunk = fh.read(allowance)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                allowance -= len(chunk)
+            data = b"".join(chunks)
             if len(data) > REPORT_MAX_BYTES:
                 raise ValueError("larger than this audit reads")
         def no_constant(name):
