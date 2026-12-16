@@ -5,6 +5,7 @@ from __future__ import annotations
 import fnmatch
 import os
 from pathlib import Path
+from typing import Optional
 
 from .models import FileRecord
 from .planner import collapse_roots, is_within_any, normalize_path
@@ -28,8 +29,14 @@ def scan_filesystem(
     excluded_globs: tuple[str, ...],
     *,
     protected_dirs: tuple[Path, ...] = (),
+    skipped_roots: Optional[list[Path]] = None,
 ) -> list[FileRecord]:
-    """Recursively scan files while skipping protected directories."""
+    """Recursively scan files while skipping protected directories.
+
+    A watch root that is missing, not a directory, or cannot be listed is skipped;
+    when ``skipped_roots`` is given, each such root is appended to it at the moment
+    it is skipped.
+    """
 
     results: list[FileRecord] = []
     normalized_roots = collapse_roots(watch_roots)
@@ -37,9 +44,17 @@ def scan_filesystem(
 
     for root in normalized_roots:
         if not root.exists() or not root.is_dir():
+            if skipped_roots is not None:
+                skipped_roots.append(root)
             continue
 
-        for current_root, dirs, files in os.walk(root, topdown=True, followlinks=False):
+        def _on_error(exc: OSError, root: Path = root) -> None:
+            # Only the root itself failing to list is a skipped root; an unreadable
+            # subdirectory is skipped silently, as before.
+            if skipped_roots is not None and normalize_path(exc.filename or "") == root:
+                skipped_roots.append(root)
+
+        for current_root, dirs, files in os.walk(root, topdown=True, onerror=_on_error, followlinks=False):
             current_path = normalize_path(current_root)
             if is_within_any(current_path, normalized_protected_dirs):
                 dirs[:] = []
