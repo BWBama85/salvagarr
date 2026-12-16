@@ -70,11 +70,13 @@ def _say_timed_out():
 def _timed_out():
     # The message must not decide whether the run stops: a full output pipe would block
     # it and a closed one would raise, so it is written by another thread, waited on
-    # for one second at most.
-    note = threading.Thread(target=_say_timed_out, daemon=True)
-    note.start()
-    note.join(1)
-    os._exit(1)
+    # for one second at most. The exit comes even when that thread cannot start.
+    try:
+        note = threading.Thread(target=_say_timed_out, daemon=True)
+        note.start()
+        note.join(1)
+    finally:
+        os._exit(1)
 
 _watchdog = threading.Timer(RUN_DEADLINE, _timed_out)
 _watchdog.daemon = True

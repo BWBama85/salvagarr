@@ -16,6 +16,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -27,6 +28,9 @@ from unraid_cache_cleaner.state import StateStore
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
+# The read-only reports: every one makes the same promises (read-only, no secret
+# or unrequested path shown, a deadline), checked by the shared tests below.
+READERS = ("why-not-eligible.sh",)
 
 FAKE_DOCKER = """#!{python}
 import os, subprocess, sys
@@ -39,9 +43,12 @@ while args and args[0].startswith("-"):
     if flag == "-e":
         key, _, value = args.pop(0).partition("=")
         env[key] = value
+    elif flag != "-i":
+        # Only the spellings the scripts use: any other fails the test loudly.
+        sys.exit(f"fake docker: unsupported exec option {{flag}}")
 args.pop(0)  # container name or ID
-if args[0] != "python3":
-    sys.exit("fake docker: only python3 is supported")
+if args[0] != "python3" or args[-1] != "-" or any(a not in ("-I", "-B") for a in args[1:-1]):
+    sys.exit(f"fake docker: unsupported command {{args}}")
 script = sys.stdin.read()
 if "-I" in args:
     # Isolated mode, as far as these tests allow: the package and the test hooks
@@ -147,6 +154,15 @@ class DiagnosticScriptTests(unittest.TestCase):
         for name, verdict in (("eligible", "[ELIGIBLE]"), ("age", "[blocked]"), ("grace", "[blocked]")):
             line = next(line for line in out.splitlines() if line.endswith(str(self.data / name / "movie.mkv")))
             self.assertTrue(line.startswith(verdict), line)
+        lines = out.splitlines()
+        # Each candidate's own block names the check that holds it back.
+        for name, grace_ok, age_ok in (("eligible", "YES", "YES"), ("age", "YES", "NO"), ("grace", "NO", "YES")):
+            at = next(i for i, line in enumerate(lines) if line.endswith(str(self.data / name / "movie.mkv")))
+            grace_line, age_line = lines[at + 2], lines[at + 4]
+            self.assertTrue(grace_line.lstrip().startswith("(now-first_seen)"), grace_line)
+            self.assertTrue(grace_line.endswith(f"? {grace_ok}"), grace_line)
+            self.assertTrue(age_line.lstrip().startswith("(now-mtime)"), age_line)
+            self.assertTrue(age_line.endswith(f"? {age_ok}"), age_line)
         self.assertEqual(out.count("delta_vs_db=100.0s (differs)"), 3)
         self.assertIn("blocked by grace window:    1", out)
         self.assertIn("blocked by min-file-age:    1", out)
@@ -275,6 +291,36 @@ class DiagnosticScriptTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("seen-secret", result.stdout + result.stderr)
         self.assertIn(f"{self.data / 'seen.mkv'}: malformed last_seen", result.stdout)
+
+    def test_readers_stop_on_time_when_the_timeout_notice_cannot_start(self) -> None:
+        StateStore(self.state)._connection.close()
+        hook = self.tmp / "hook"
+        hook.mkdir()
+        # The database lookup hangs, and no thread can start for the timeout notice.
+        (hook / "sitecustomize.py").write_text(
+            "import os, threading, time\n"
+            "_start = threading.Thread.start\n"
+            "def start(self):\n"
+            "    if getattr(getattr(self, '_target', None), '__name__', '') == '_say_timed_out':\n"
+            "        raise RuntimeError(\"can't start new thread\")\n"
+            "    return _start(self)\n"
+            "threading.Thread.start = start\n"
+            "_stat = os.stat\n"
+            "def stat(path, *args, **kwargs):\n"
+            "    if os.fspath(path) == os.environ['STATE_DB_PATH']:\n"
+            "        time.sleep(3600)\n"
+            "    return _stat(path, *args, **kwargs)\n"
+            "os.stat = stat\n"
+        )
+        for script in READERS:
+            with self.subTest(script=script):
+                started = time.monotonic()
+                result = self.run_script(
+                    script, PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}", DIAG_DB_DEADLINE_SECONDS="2"
+                )
+
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertLess(time.monotonic() - started, 30)
 
     def test_why_not_eligible_shows_a_newline_path_escaped_on_one_line(self) -> None:
         now = time.time()
