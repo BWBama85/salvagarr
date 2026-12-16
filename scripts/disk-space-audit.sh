@@ -8,9 +8,11 @@
 #   2. What is the cleaner configured to do (DRY_RUN? grace? globs?)
 #   3. Which orphan candidates does it track, how many are eligible now, and
 #      what has it done (actions by status)?
+#   4. What did its last run report, and how full is the filesystem under each
+#      of that report's watch roots?
 #
-# Sections 2-3 read the cleaner's own configuration (Config.from_env, defaults
-# included) and state database inside the container; the
+# Sections 2-4 read the cleaner's own configuration (Config.from_env, defaults
+# included), last-run report and state database inside the container; the
 # candidates are the service's own classification from its last scan, not a
 # re-derivation. Run it against an image built from the same release as this
 # script.
@@ -70,7 +72,7 @@ echo
 # The host's SHOW_PATHS reaches the analysis as its one argument, not through
 # docker exec's environment options.
 docker exec -i "${cid}" python3 -I -B - "${SHOW_PATHS:-}" <<'PY'
-import math, os, re, sqlite3, stat, sys, threading, time
+import json, math, os, re, sqlite3, stat, sys, threading, time
 
 # Any filesystem call can block on a hung mount or a FIFO swapped in at a path this
 # report reads, and SQLite's open has no timeout of its own. One watchdog covers the
@@ -260,7 +262,8 @@ for name in SHOWN:
         shown_value = cfg_path(value)
     elif name == "watch_paths":
         # Counted, not shown, like the globs: the setting is split on commas, so a
-        # pasted URL can span entries that each look harmless.
+        # pasted URL can span entries that each look harmless. The roots the
+        # service actually scanned are in the report below.
         shown_value = f"{len(value)} entries (not shown)" if value else "none (roots are inferred from qBittorrent)"
     elif name == "excluded_globs":
         # Counted, not shown: the setting is free text split on commas, so a pasted
@@ -272,6 +275,8 @@ for name in SHOWN:
 print()
 
 # --- 3. state DB -----------------------------------------------------------
+# Before the saved report: parsing a report can take far more memory than the file's
+# size, and a container killed there has already printed these totals.
 # The candidates table is the service's own classification from its last scan:
 # every file it found unprotected by a live torrent and not excluded.
 grace, min_age = config.orphan_grace_seconds, config.min_file_age_seconds
@@ -391,6 +396,120 @@ elif state_present:
         print("\ncleaner actions recorded (lifetime):")
         for label, (count, size) in done.items():
             print(f"    {label:52} {count:>7}  {human(size):>10}")
+print()
+
+# --- 4. last run report ----------------------------------------------------
+print("### 4. LAST RUN REPORT")
+print()
+report_roots = None
+REPORT_MAX_BYTES = 64 * 1024 * 1024
+fd = None
+try:
+    # Non-blocking open plus fstat: a FIFO or device at REPORT_PATH is refused
+    # instead of blocking or being consumed.
+    fd = os.open(config.report_path, os.O_RDONLY | os.O_NONBLOCK)
+except FileNotFoundError:
+    if dangling_component(config.report_path) is not None:
+        fail(f"the report path {cfg_path(config.report_path)} runs through a symlink to a missing file")
+    else:
+        print(f"no report at {cfg_path(config.report_path)}")
+except OSError as exc:
+    fail(f"could not read the existing report {cfg_path(config.report_path)}: {type(exc).__name__}")
+if fd is not None:
+    # The report exists: from here on any error at all makes the audit incomplete.
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            info = os.fstat(fh.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("not a regular file")
+            if info.st_size > REPORT_MAX_BYTES:
+                # Read whole, a file this large (a media file at REPORT_PATH, say) could
+                # exhaust the container's memory.
+                raise ValueError("larger than this audit reads")
+            # The file can still grow after fstat: never read past the limit.
+            data = fh.read(REPORT_MAX_BYTES + 1)
+            if len(data) > REPORT_MAX_BYTES:
+                raise ValueError("larger than this audit reads")
+        def no_constant(name):
+            raise ValueError(f"non-finite number {name}")  # NaN and Infinity are not report values
+        rep = json.loads(data, parse_constant=no_constant)
+
+        # The summary fields write_report emits; anything else is not the cleaner's report.
+        def typed(value, kind):
+            # bool is an int subclass; no report field may be a bool unless it says so.
+            return isinstance(value, kind) and (kind is bool or not isinstance(value, bool))
+
+        def list_of(value, check):
+            return isinstance(value, list) and all(check(item) for item in value)
+
+        shape = {"started_at": (int, float), "finished_at": (int, float), "dry_run": bool,
+                 "torrent_count": int, "protected_dir_count": int, "tracked_file_count": int,
+                 "scanned_file_count": int, "orphan_candidate_count": int, "eligible_count": int}
+        # Actions, warnings and errors are only counted: what each action did is in the
+        # state database section above, and the messages are free text that can carry
+        # URLs or server replies.
+        if not (isinstance(rep, dict)
+                and all(typed(rep.get(k), kind) for k, kind in shape.items())
+                and all(math.isfinite(rep[k]) for k in ("started_at", "finished_at"))
+                and all(rep[k] >= 0 for k in shape if k not in ("dry_run", "started_at", "finished_at"))
+                # The service writes normalized absolute roots, and never a report without one.
+                and list_of(rep.get("watch_roots"), path_ok) and rep["watch_roots"]
+                and list_of(rep.get("warnings"), lambda v: typed(v, str))
+                and list_of(rep.get("errors"), lambda v: typed(v, str))
+                and list_of(rep.get("actions"), lambda v: isinstance(v, dict))):
+            raise ValueError("not the cleaner's last-run report")
+        # The whole summary is formatted first; only a report that formats completely
+        # is printed and lends its roots to the free-space section.
+        lines = []
+        # Ages as of now: the database snapshot's time can be minutes older than this report.
+        read_at = time.time()
+        for key in ("started_at", "finished_at"):
+            lines.append(f"  {key:24} {ts(rep[key])} ({(read_at - rep[key]) / 3600.0:.1f} hours ago)")
+        for key in ("dry_run", "watch_roots", "torrent_count", "protected_dir_count",
+                    "tracked_file_count", "scanned_file_count", "orphan_candidate_count",
+                    "eligible_count"):
+            value = [show(r) for r in rep[key]] if key == "watch_roots" else rep[key]
+            lines.append(f"  {key:24} {value}")
+        for key in ("actions", "warnings", "errors"):
+            lines.append(f"  {key:24} {len(rep[key])}  (details: the report file itself)")
+        print("\n".join(lines))
+        report_roots = rep["watch_roots"]
+    except Exception as exc:
+        fail(f"could not read the existing report {cfg_path(config.report_path)}: {type(exc).__name__}")
+print()
+
+# --- free space -------------------------------------------------------------
+# For each watch root the last scan used (from the validated report): the filesystem
+# as this container sees it. On Unraid a /mnt/user bind is the user share, which can
+# span several disks and pools. The state database's own filesystem is not measured.
+print("### 4b. FREE SPACE")
+print()
+print("  (watch roots from the saved last-run report above; the candidate database above can")
+print("   reflect a later scan than that report)")
+for root in (report_roots or []):
+    label = show(root)
+    # Open once as a directory and measure through that descriptor, so the check and
+    # the figures describe the same object.
+    try:
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NONBLOCK)
+    except NotADirectoryError:
+        fail(f"watch root {label} is not a directory now; its free space is not measured")
+        continue
+    except OSError as exc:
+        fail(f"cannot open {label} to measure its free space: {type(exc).__name__}")
+        continue
+    try:
+        st = os.fstatvfs(fd)
+    except OSError as exc:
+        fail(f"cannot measure free space at {label}: {type(exc).__name__}")
+        continue
+    finally:
+        os.close(fd)
+    total, free = st.f_blocks * st.f_frsize, st.f_bavail * st.f_frsize
+    used = (st.f_blocks - st.f_bfree) * st.f_frsize
+    print(f"  {label:40} total {human(total):>10}  used {human(used):>10}  free {human(free):>10}")
+if not report_roots:
+    print("  (no valid last-run report, so none of its roots is measured)")
 print()
 
 sys.exit(1 if failures else 0)

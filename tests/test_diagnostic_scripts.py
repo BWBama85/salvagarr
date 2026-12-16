@@ -8,6 +8,7 @@ is exercised against a temporary state database and directory tree.
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 import os
 import shutil
@@ -496,6 +497,7 @@ class DiagnosticScriptTests(unittest.TestCase):
         current = self.config / "current"
         current.symlink_to(self.tmp / "missing-dir")
         cases = [(script, {"STATE_DB_PATH": str(current / "state.sqlite3")}) for script in READERS]
+        cases.append(("disk-space-audit.sh", {"REPORT_PATH": str(current / "last-run.json")}))
         for script, extra in cases:
             with self.subTest(script=script, extra=extra):
                 result = self.run_script(script, **extra)
@@ -612,6 +614,11 @@ class DiagnosticScriptTests(unittest.TestCase):
         now = time.time()
         StateStore(self.state)._connection.close()
         self.seed_candidate(root / "a.mkv", size=1, mtime=now, first_seen=now)
+        (self.config / "last-run.json").write_text(json.dumps({
+            "started_at": 1.5, "finished_at": 2.5, "dry_run": True, "watch_roots": [str(root)],
+            "torrent_count": 0, "protected_dir_count": 0, "tracked_file_count": 0, "scanned_file_count": 0,
+            "orphan_candidate_count": 1, "eligible_count": 0, "actions": [], "warnings": [], "errors": [],
+        }))
         for script in READERS:
             with self.subTest(script=script):
                 # The configuration was corrected since; the stored paths still carry it.
@@ -628,6 +635,11 @@ class DiagnosticScriptTests(unittest.TestCase):
         now = time.time()
         StateStore(self.state)._connection.close()
         self.seed_candidate(tail / "a.mkv", size=1, mtime=now, first_seen=now)
+        (self.config / "last-run.json").write_text(json.dumps({
+            "started_at": 1.5, "finished_at": 2.5, "dry_run": True, "watch_roots": [str(tail)],
+            "torrent_count": 0, "protected_dir_count": 0, "tracked_file_count": 0, "scanned_file_count": 1,
+            "orphan_candidate_count": 1, "eligible_count": 0, "actions": [], "warnings": [], "errors": [],
+        }))
         for script in READERS:
             with self.subTest(script=script):
                 result = self.run_script(script, WATCH_PATHS=str(self.data), SHOW_PATHS="")
@@ -871,15 +883,20 @@ class DiagnosticScriptTests(unittest.TestCase):
                     self.assertNotIn("dl-secret", result.stdout + result.stderr)
                     self.assertNotIn("Traceback", result.stderr)
 
-    def test_dangling_database_links_are_failures(self) -> None:
+    def test_dangling_report_or_database_links_are_failures(self) -> None:
+        missing = self.tmp / "missing-target"
+        report_link = self.config / "report-link.json"
+        report_link.symlink_to(missing)
         db_link = self.config / "db-link.sqlite3"
-        db_link.symlink_to(self.tmp / "missing-target")
-        for script in READERS:
-            with self.subTest(script=script):
-                result = self.run_script(script, STATE_DB_PATH=str(db_link))
+        db_link.symlink_to(missing)
+        cases = [(script, {"STATE_DB_PATH": str(db_link)}, "state database path") for script in READERS]
+        cases.append(("disk-space-audit.sh", {"REPORT_PATH": str(report_link)}, "report path"))
+        for script, extra, what in cases:
+            with self.subTest(script=script, what=what):
+                result = self.run_script(script, **extra)
 
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("state database path", result.stdout + result.stderr)
+                self.assertIn(f"{what}", result.stdout + result.stderr)
                 self.assertIn("symlink to a missing file", result.stdout + result.stderr)
 
     def test_why_not_eligible_shows_a_newline_path_escaped_on_one_line(self) -> None:
@@ -1017,6 +1034,50 @@ class DiagnosticScriptTests(unittest.TestCase):
         self.assertNotIn("relative-secret", result.stdout + result.stderr)
         self.assertIn("totals withheld", result.stdout)
 
+    def test_disk_space_audit_survives_deep_nesting(self) -> None:
+        StateStore(self.state)._connection.close()
+        base = ('{"started_at": 1, "finished_at": 1, "dry_run": true, "watch_roots": ["/x-root"], '
+                '"torrent_count": 0, "protected_dir_count": 0, "tracked_file_count": 0, "scanned_file_count": 0, '
+                '"orphan_candidate_count": 0, "eligible_count": 0, "warnings": [], "errors": [], ')
+        cases = {
+            "deep nesting": base + '"actions": [], "extra": ' + "[" * 100000 + "]" * 100000 + "}",
+        }
+        for name, text in cases.items():
+            with self.subTest(name=name):
+                (self.config / "last-run.json").write_text(text)
+
+                result = self.run_script("disk-space-audit.sh")
+
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertIn("orphan candidates tracked: 0", result.stdout)
+                # Whether deep nesting raises RecursionError depends on the Python
+                # version's JSON decoder; either way the database section still runs.
+
+    def test_disk_space_audit_survives_an_oversized_report_number(self) -> None:
+        StateStore(self.state)._connection.close()
+        (self.config / "last-run.json").write_text(
+            '{"started_at": ' + "9" * 400 + ', "finished_at": 1, "dry_run": true, "watch_roots": ["/x"], '
+            '"torrent_count": 0, "protected_dir_count": 0, "tracked_file_count": 0, "scanned_file_count": 0, '
+            '"orphan_candidate_count": 0, "eligible_count": 0, "actions": [], "warnings": [], "errors": []}'
+        )
+
+        result = self.run_script("disk-space-audit.sh")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("could not read the existing report", result.stdout)
+        self.assertIn("orphan candidates tracked: 0", result.stdout)
+
+    def test_disk_space_audit_refuses_a_report_that_is_not_a_regular_file(self) -> None:
+        fifo = self.config / "report-fifo.json"
+        os.mkfifo(fifo)
+
+        result = self.run_script("disk-space-audit.sh", REPORT_PATH=str(fifo))
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("could not read the existing report", result.stdout)
+        self.assertNotIn("audit complete", result.stdout)
+
     def test_disk_space_audit_lifetime_totals_do_not_overflow(self) -> None:
         store = StateStore(self.state)
         big = 2**62
@@ -1031,6 +1092,91 @@ class DiagnosticScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertRegex(result.stdout, r"dry-run previews \(one per eligible file per scan\)\s+3\s")
 
+    def test_disk_space_audit_refuses_an_oversized_report_and_carries_on(self) -> None:
+        StateStore(self.state)._connection.close()
+        self.seed_candidate(self.data / "a.mkv", size=3, mtime=1, first_seen=1)
+        with open(self.config / "last-run.json", "wb") as fh:
+            fh.truncate(65 * 1024 * 1024)  # sparse
+
+        result = self.run_script("disk-space-audit.sh")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("could not read the existing report", result.stdout)
+        self.assertIn("orphan candidates tracked: 1  totalling 3.00 B", result.stdout)
+
+    def test_disk_space_audit_prints_the_database_before_a_report_that_kills_it(self) -> None:
+        StateStore(self.state)._connection.close()
+        self.seed_candidate(self.data / "a.mkv", size=3, mtime=1, first_seen=1)
+        (self.config / "last-run.json").write_text("[" + "{}," * 1000 + "{}]")
+        hook = self.tmp / "hook"
+        hook.mkdir()
+        # Parsing the report exhausts the container's memory: the kernel kills the process.
+        (hook / "sitecustomize.py").write_text(
+            "import json, os, signal\n"
+            "_loads = json.loads\n"
+            "def loads(*args, **kwargs):\n"
+            "    if 'parse_constant' in kwargs:\n"
+            "        os.kill(os.getpid(), signal.SIGKILL)\n"
+            "    return _loads(*args, **kwargs)\n"
+            "json.loads = loads\n"
+        )
+
+        result = self.run_script("disk-space-audit.sh", PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("orphan candidates tracked: 1  totalling 3.00 B", result.stdout)
+        self.assertIn("audit INCOMPLETE", result.stdout)
+
+    def test_disk_space_audit_never_reads_past_the_limit_when_a_report_grows(self) -> None:
+        StateStore(self.state)._connection.close()
+        self.seed_candidate(self.data / "a.mkv", size=3, mtime=1, first_seen=1)
+        with open(self.config / "last-run.json", "wb") as fh:
+            fh.truncate(65 * 1024 * 1024)  # sparse
+        hook = self.tmp / "hook"
+        hook.mkdir()
+        reads = self.tmp / "reads.log"
+        # fstat reports the size the file had before it grew; every read's size is logged.
+        (hook / "sitecustomize.py").write_text(
+            "import os, stat\n"
+            "_fdopen = os.fdopen\n"
+            "class _Logged:\n"
+            "    def __init__(self, fh):\n"
+            "        self._fh = fh\n"
+            "    def __getattr__(self, name):\n"
+            "        return getattr(self._fh, name)\n"
+            "    def __enter__(self):\n"
+            "        return self\n"
+            "    def __exit__(self, *exc):\n"
+            "        return self._fh.__exit__(*exc)\n"
+            "    def read(self, size=-1):\n"
+            "        with open(os.environ['READ_LOG'], 'a') as log:\n"
+            "            log.write(f'{size}\\n')\n"
+            "        return self._fh.read(size)\n"
+            "def fdopen(*args, **kwargs):\n"
+            "    return _Logged(_fdopen(*args, **kwargs))\n"
+            "os.fdopen = fdopen\n"
+            "_fstat = os.fstat\n"
+            "def fstat(fd):\n"
+            "    st = _fstat(fd)\n"
+            "    if stat.S_ISREG(st.st_mode) and st.st_size > 1024 * 1024:\n"
+            "        fields = list(st)\n"
+            "        fields[6] = 2\n"
+            "        return os.stat_result(fields)\n"
+            "    return st\n"
+            "os.fstat = fstat\n"
+        )
+
+        result = self.run_script(
+            "disk-space-audit.sh", PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}", READ_LOG=str(reads)
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("could not read the existing report", result.stdout)
+        self.assertIn("orphan candidates tracked: 1  totalling 3.00 B", result.stdout)
+        sizes = [int(line) for line in reads.read_text().split()]
+        self.assertTrue(sizes)
+        self.assertTrue(all(0 <= size <= 64 * 1024 * 1024 + 1 for size in sizes), sizes)
+
     def test_disk_space_audit_reports_a_doubly_malformed_row_once(self) -> None:
         StateStore(self.state)._connection.close()
         conn = sqlite3.connect(self.state)
@@ -1044,11 +1190,28 @@ class DiagnosticScriptTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout.count("!! candidate"), 2, result.stdout)
 
-    def test_disk_space_audit_reports_settings_and_candidates(self) -> None:
+    def test_a_dangling_uri_shaped_report_path_is_not_shown(self) -> None:
+        (self.tmp / "file:report?token=dl-secret").symlink_to(self.tmp / "missing")
+
+        result = self.run_script("disk-space-audit.sh", cwd=self.tmp, REPORT_PATH="file:report?token=dl-secret")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("a symlink to a missing file", result.stdout)
+        self.assertNotIn("dl-secret", result.stdout + result.stderr)
+
+    def test_disk_space_audit_reports_settings_report_and_candidates(self) -> None:
         now = time.time()
         StateStore(self.state)._connection.close()
         self.seed_candidate(self.data / "old.mkv", size=300, mtime=now - 999999, first_seen=now - 999999)
         self.seed_candidate(self.data / "new.mkv", size=7, mtime=now, first_seen=now)
+        (self.config / "last-run.json").write_text(json.dumps({
+            "started_at": now, "finished_at": now, "dry_run": True, "watch_roots": [str(self.data)],
+            "torrent_count": 0, "protected_dir_count": 0, "tracked_file_count": 0, "scanned_file_count": 2,
+            "orphan_candidate_count": 2, "eligible_count": 1,
+            "actions": [{"path": str(self.data / "old.mkv"), "action": "delete", "status": "would_delete",
+                         "size": 300, "message": "report-msg-secret"}],
+            "warnings": ["warn http://u:warn-secret@host"], "errors": ["err http://u:err-secret@host"],
+        }))
 
         result = self.run_script(
             "disk-space-audit.sh",
@@ -1062,19 +1225,25 @@ class DiagnosticScriptTests(unittest.TestCase):
         out = result.stdout
         for secret in ("hunter2", "tok-secret", "plexuser", "line-two-secret", "line-one", "hook-secret",
                        "discord.example", "qbit-login-name", "origin-secret", "web-token-secret",
-                       "glob-secret", "wp2-secret", "wp3-tail"):
+                       "report-msg-secret", "warn-secret", "err-secret", "glob-secret", "wp2-secret", "wp3-tail"):
             self.assertNotIn(secret, out)
         self.assertIn("orphan_grace_seconds", out)
         self.assertRegex(out, r"excluded_globs\s+\d+ patterns \(not shown\)")
         self.assertIn("orphan candidates tracked: 2  totalling 307.00 B", out)
         self.assertIn("eligible right now:        1  totalling 300.00 B", out)
         self.assertIn(str(self.data / "old.mkv"), out)
+        self.assertRegex(out, r"actions\s+1  \(details: the report file itself\)")
+        self.assertIn("warnings                 1", out)
+        free = out.split("### 4b. FREE SPACE", 1)[1].split("###", 1)[0]
+        self.assertRegex(free, rf"  {re.escape(str(self.data))}\s+total")
+        self.assertNotIn("state database", free)
         self.assertIn("audit complete -- no cleanup performed", out)
 
-    def test_disk_space_audit_first_run_without_a_database(self) -> None:
+    def test_disk_space_audit_first_run_without_report_or_database(self) -> None:
         result = self.run_script("disk-space-audit.sh")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"no report at {self.config / 'last-run.json'}\n", result.stdout)
         self.assertIn(f"no state database at {self.state}\n", result.stdout)
         self.assertFalse(self.state.exists())
         self.assertIn("audit complete", result.stdout)
@@ -1088,6 +1257,216 @@ class DiagnosticScriptTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("audit INCOMPLETE", result.stdout)
                 self.assertNotIn("audit complete", result.stdout)
+
+    def test_disk_space_audit_does_not_measure_a_root_that_is_no_longer_a_directory(self) -> None:
+        root = self.data / "was-a-root"
+        root.write_text("now a file")
+        (self.config / "last-run.json").write_text(json.dumps({
+            "started_at": 1.5, "finished_at": 2.5, "dry_run": True, "watch_roots": [str(root)],
+            "torrent_count": 0, "protected_dir_count": 0, "tracked_file_count": 0, "scanned_file_count": 0,
+            "orphan_candidate_count": 0, "eligible_count": 0, "actions": [], "warnings": [], "errors": [],
+        }))
+
+        result = self.run_script("disk-space-audit.sh")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"watch root {root} is not a directory now", result.stdout)
+
+    def test_disk_space_audit_checks_a_former_root_that_is_now_the_database(self) -> None:
+        StateStore(self.state)._connection.close()
+        (self.config / "last-run.json").write_text(json.dumps({
+            "started_at": 1.5, "finished_at": 2.5, "dry_run": True, "watch_roots": [str(self.state)],
+            "torrent_count": 0, "protected_dir_count": 0, "tracked_file_count": 0, "scanned_file_count": 0,
+            "orphan_candidate_count": 0, "eligible_count": 0, "actions": [], "warnings": [], "errors": [],
+        }))
+
+        result = self.run_script("disk-space-audit.sh")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"watch root {self.state} is not a directory now", result.stdout)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads unreadable directories")
+    def test_disk_space_audit_names_a_root_it_cannot_open(self) -> None:
+        root = self.data / "locked-root"
+        root.mkdir()
+        root.chmod(0)
+        self.addCleanup(root.chmod, 0o755)
+        (self.config / "last-run.json").write_text(json.dumps({
+            "started_at": 1.5, "finished_at": 2.5, "dry_run": True, "watch_roots": [str(root)],
+            "torrent_count": 0, "protected_dir_count": 0, "tracked_file_count": 0, "scanned_file_count": 0,
+            "orphan_candidate_count": 0, "eligible_count": 0, "actions": [], "warnings": [], "errors": [],
+        }))
+
+        result = self.run_script("disk-space-audit.sh")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"cannot open {root} to measure its free space: PermissionError", result.stdout)
+
+    def test_disk_space_audit_accepts_a_root_with_a_newline(self) -> None:
+        root = self.data / "two\nlines"
+        root.mkdir()
+        (self.config / "last-run.json").write_text(json.dumps({
+            "started_at": 1.5, "finished_at": 2.5, "dry_run": True, "watch_roots": [str(root)],
+            "torrent_count": 0, "protected_dir_count": 0, "tracked_file_count": 0, "scanned_file_count": 0,
+            "orphan_candidate_count": 0, "eligible_count": 0, "actions": [], "warnings": [], "errors": [],
+        }))
+
+        result = self.run_script("disk-space-audit.sh")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        free = result.stdout.split("### 4b. FREE SPACE", 1)[1].split("###", 1)[0]
+        self.assertIn(repr(str(root)), free)
+
+    def test_disk_space_audit_refuses_a_json_object_that_is_not_the_report(self) -> None:
+        good = {
+            "started_at": 1.5, "finished_at": 2.5, "dry_run": True, "watch_roots": [str(self.data)],
+            "torrent_count": 0, "protected_dir_count": 0, "tracked_file_count": 0, "scanned_file_count": 0,
+            "orphan_candidate_count": 0, "eligible_count": 0, "actions": [], "warnings": [], "errors": [],
+        }
+        action = {"path": "/data/a", "action": "delete", "status": "would_delete", "size": 1, "message": ""}
+        cases = {
+            "empty object": {},
+            "non-object action": dict(good, actions=["http://u:status-secret@host"]),
+            "bool timestamp": dict(good, started_at=True),
+            "object root": dict(good, watch_roots=[{"secret": "x"}]),
+            "number warning": dict(good, warnings=[1]),
+            "no roots": dict(good, watch_roots=[]),
+            "empty root": dict(good, watch_roots=[""]),
+            "relative root": dict(good, watch_roots=["data"]),
+            "url root": dict(good, watch_roots=["http://u:status-secret@host"]),
+            "negative count": dict(good, eligible_count=-1),
+        }
+        cases["nan timestamp"] = json.dumps(good).replace('"started_at": 1.5', '"started_at": NaN')
+        (self.config / "last-run.json").write_text(json.dumps(dict(good, started_at=-5.0, finished_at=-4.0)))
+        result = self.run_script("disk-space-audit.sh")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for name, report in cases.items():
+            with self.subTest(name=name):
+                (self.config / "last-run.json").write_text(report if isinstance(report, str) else json.dumps(report))
+
+                result = self.run_script("disk-space-audit.sh")
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("could not read the existing report", result.stdout)
+                self.assertNotIn("status-secret", result.stdout + result.stderr)
+                self.assertNotIn("relative-secret", result.stdout + result.stderr)
+        (self.config / "last-run.json").write_text(json.dumps(dict(good, actions=[action])))
+        result = self.run_script("disk-space-audit.sh")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"actions\s+1  \(details: the report file itself\)")
+        self.assertNotIn("would_delete", result.stdout)
+
+    def test_disk_space_audit_is_incomplete_when_an_opened_report_reads_as_missing(self) -> None:
+        StateStore(self.state)._connection.close()
+        (self.config / "last-run.json").write_text("{}")
+        hook = self.tmp / "hook"
+        hook.mkdir()
+        # The report opens, then its filesystem answers the read with ENOENT.
+        (hook / "sitecustomize.py").write_text(
+            "import os\n"
+            "_fdopen = os.fdopen\n"
+            "class _Gone:\n"
+            "    def __init__(self, fh):\n"
+            "        self._fh = fh\n"
+            "    def __getattr__(self, name):\n"
+            "        return getattr(self._fh, name)\n"
+            "    def __enter__(self):\n"
+            "        return self\n"
+            "    def __exit__(self, *exc):\n"
+            "        return self._fh.__exit__(*exc)\n"
+            "    def read(self, size=-1):\n"
+            "        raise FileNotFoundError(2, 'gone')\n"
+            "def fdopen(*args, **kwargs):\n"
+            "    return _Gone(_fdopen(*args, **kwargs))\n"
+            "os.fdopen = fdopen\n"
+        )
+
+        result = self.run_script("disk-space-audit.sh", PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}")
+
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("could not read the existing report", result.stdout)
+        self.assertNotIn("no report at", result.stdout)
+        self.assertIn("audit INCOMPLETE", result.stdout)
+
+    def test_disk_space_audit_looks_up_nothing_for_a_refused_database_uri(self) -> None:
+        (self.config / "last-run.json").write_text(json.dumps({
+            "started_at": 1.5, "finished_at": 2.5, "dry_run": True, "watch_roots": [str(self.data)],
+            "torrent_count": 0, "protected_dir_count": 0, "tracked_file_count": 0, "scanned_file_count": 0,
+            "orphan_candidate_count": 0, "eligible_count": 0, "actions": [], "warnings": [], "errors": [],
+        }))
+        hook = self.tmp / "hook"
+        hook.mkdir()
+        # Any lookup under the URI-shaped path hangs, as on a stalled mount.
+        (hook / "sitecustomize.py").write_text(
+            "import os, time\n"
+            "_stat = os.stat\n"
+            "def stat(path, *args, **kwargs):\n"
+            "    if 'zq-stall' in os.fspath(path):\n"
+            "        time.sleep(3600)\n"
+            "    return _stat(path, *args, **kwargs)\n"
+            "os.stat = stat\n"
+        )
+
+        result = self.run_script(
+            "disk-space-audit.sh", cwd=self.tmp, PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}",
+            STATE_DB_PATH="file:zq-stall/state.sqlite3", DIAG_DB_DEADLINE_SECONDS="20",
+        )
+
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("STATE_DB_PATH is a SQLite URI", result.stdout)
+        self.assertNotIn("did not finish", result.stdout)
+        free = result.stdout.split("### 4b. FREE SPACE", 1)[1]
+        self.assertRegex(free, rf"  {re.escape(str(self.data))}\s+total")
+
+    def test_disk_space_audit_ages_a_report_published_after_its_database_snapshot(self) -> None:
+        StateStore(self.state)._connection.close()
+        hook = self.tmp / "hook"
+        hook.mkdir()
+        # The clock reads an hour early until the database section closes; the cleaner
+        # then publishes a report that has just finished.
+        (hook / "sitecustomize.py").write_text(
+            "import json, os, sqlite3, time\n"
+            "_real = time.time\n"
+            "_late = []\n"
+            "time.time = lambda: _real() if _late else _real() - 3600\n"
+            "_connect = sqlite3.connect\n"
+            "class _C(sqlite3.Connection):\n"
+            "    def close(self):\n"
+            "        super().close()\n"
+            "        if not _late:\n"
+            "            _late.append(1)\n"
+            "            report = json.loads(os.environ['LATE_REPORT'])\n"
+            "            report['started_at'] = report['finished_at'] = _real()\n"
+            "            with open(os.environ['REPORT_PATH'], 'w') as fh:\n"
+            "                json.dump(report, fh)\n"
+            "def connect(*args, **kwargs):\n"
+            "    kwargs.setdefault('factory', _C)\n"
+            "    return _connect(*args, **kwargs)\n"
+            "sqlite3.connect = connect\n"
+        )
+        report = {
+            "dry_run": True, "watch_roots": [str(self.data)],
+            "torrent_count": 0, "protected_dir_count": 0, "tracked_file_count": 0, "scanned_file_count": 0,
+            "orphan_candidate_count": 0, "eligible_count": 0, "actions": [], "warnings": [], "errors": [],
+        }
+
+        result = self.run_script(
+            "disk-space-audit.sh", PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}", LATE_REPORT=json.dumps(report)
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"finished_at\s+\S+ \S+ \(0\.0 hours ago\)")
+        self.assertNotIn("-1.0 hours ago", result.stdout)
+
+    def test_disk_space_audit_is_incomplete_on_an_unreadable_report(self) -> None:
+        StateStore(self.state)._connection.close()
+        (self.config / "last-run.json").write_text("{truncated")
+
+        result = self.run_script("disk-space-audit.sh")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("could not read the existing report", result.stdout)
+        self.assertIn("audit INCOMPLETE", result.stdout)
 
     def test_disk_space_audit_is_incomplete_on_an_unreadable_database(self) -> None:
         self.state.write_text("not a database")
