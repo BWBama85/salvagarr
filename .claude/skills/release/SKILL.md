@@ -31,20 +31,24 @@ Resolve `$ARGUMENTS` up front so the goal gate (dry-run skip) and version comput
 setopt sh_word_split 2>/dev/null || true    # zsh: split $ARGUMENTS on spaces like bash
 LEVEL="patch"; EXPLICIT_VERSION=""; DRY_RUN=0; AUTO_CHANGELOG=0; _next_ver=""
 for arg in $ARGUMENTS; do
+  if [ -n "$_next_ver" ]; then EXPLICIT_VERSION="$arg"; _next_ver=""; continue; fi   # the --version value
   case "$arg" in
     patch|minor|major) LEVEL="$arg" ;;
     --dry-run)         DRY_RUN=1 ;;
     --auto-changelog)  AUTO_CHANGELOG=1 ;;
     --version)         _next_ver=1 ;;         # value is the next token
     --version=*)       EXPLICIT_VERSION="${arg#--version=}" ;;
-    v[0-9]*)           EXPLICIT_VERSION="$arg"; _next_ver="" ;;   # after --version, or bare
+    v[0-9]*)           EXPLICIT_VERSION="$arg" ;;   # a bare version
+    *)                 echo "ERROR: unrecognized argument '$arg'"; exit 1 ;;
   esac
 done
+# Never fall back to the default patch bump for an argument that was not understood.
+[ -n "$_next_ver" ] && { echo "ERROR: --version needs a value"; exit 1; }
 # Reject a malformed explicit version before it can ever become a tag: publish.yml
 # only builds the versioned image for tags matching v*, so `1.2.0` or `v1.2` would
 # create a Release with no versioned GHCR image.
 if [ -n "$EXPLICIT_VERSION" ] && ! printf '%s' "$EXPLICIT_VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-  echo "ERROR: --version must be vX.Y.Z (got '$EXPLICIT_VERSION')"; exit 1
+  echo "ERROR: the version must be vX.Y.Z (got '$EXPLICIT_VERSION')"; exit 1
 fi
 echo "level=$LEVEL explicit=${EXPLICIT_VERSION:-none} dry_run=$DRY_RUN auto_changelog=$AUTO_CHANGELOG"
 ```
@@ -101,11 +105,14 @@ The gate **hard-fails** (`exit 1`) when any blocker is open — a `gh issue list
 Uses `LEVEL` / `EXPLICIT_VERSION` from **Parse the invocation**. `--version vX.Y.Z` overrides the bump level; otherwise bump the newest tag (or `v1.0.0` on the first cut). The tag-existence guard runs here, once `$VERSION` is known but still before any file is touched.
 
 ```bash
+# Newest existing release tag (vMAJOR.MINOR.PATCH only).
+LATEST="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)"
+if [ -z "$LATEST" ] && [ -n "$EXPLICIT_VERSION" ] && [ "$EXPLICIT_VERSION" != "v1.0.0" ]; then
+  echo "ERROR: the first cut is always v1.0.0 (got '$EXPLICIT_VERSION')"; exit 1
+fi
 if [ -n "$EXPLICIT_VERSION" ]; then
   VERSION="$EXPLICIT_VERSION"
 else
-  # Newest existing release tag (vMAJOR.MINOR.PATCH only).
-  LATEST="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)"
   if [ -z "$LATEST" ]; then
     VERSION="v1.0.0"                       # owner-locked first cut
   else
