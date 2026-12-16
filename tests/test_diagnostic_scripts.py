@@ -648,9 +648,10 @@ class DiagnosticScriptTests(unittest.TestCase):
                     self.assertIn("not a valid container name or ID", result.stdout)
                     self.assertNotIn("cn-secret", result.stdout + result.stderr)
 
-    # A hung report must stop within its 2 s deadline, plus the watchdog's one second
-    # for its notice and the start-up of bash, the fake docker and Python.
-    HUNG_BOUND_SECONDS = 10
+    # From the moment its hook hangs, a report must stop within its 2 s deadline (which
+    # started earlier, with the report), the watchdog's one second for its notice, and
+    # one second for the processes to exit. Start-up has its own, generous bound.
+    HANG_TO_EXIT_SECONDS = 4.0
     def run_hung(self, script: str, hook: Path, **extra: str) -> subprocess.CompletedProcess:
         mark = self.tmp / f"hung-{time.monotonic_ns()}"
         started = time.monotonic()
@@ -658,9 +659,12 @@ class DiagnosticScriptTests(unittest.TestCase):
             script, PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}", DIAG_DB_DEADLINE_SECONDS="2",
             HANG_MARK=str(mark), **extra,
         )
+        exited = time.time()
 
-        self.assertLess(time.monotonic() - started, self.HUNG_BOUND_SECONDS, result.stdout + result.stderr)
         self.assertTrue(mark.exists(), "the simulated hang was never reached")
+        hung = exited - float(mark.read_text())
+        self.assertLess(hung, self.HANG_TO_EXIT_SECONDS, result.stdout + result.stderr)
+        self.assertLess(time.monotonic() - started, 60, result.stdout + result.stderr)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
 
@@ -677,7 +681,7 @@ class DiagnosticScriptTests(unittest.TestCase):
             "    if 'mode=ro' in str(database) and os.path.isfile(target):\n"
             "        os.mkfifo(target + '.fifo')\n"
             "        os.replace(target + '.fifo', target)\n"
-            "        open(os.environ['HANG_MARK'], 'w').close()\n"
+            "        with open(os.environ['HANG_MARK'], 'w') as fh: fh.write(repr(__import__('time').time()))\n"
             "    return _connect(database, *args, **kwargs)\n"
             "sqlite3.connect = connect\n"
         )
@@ -700,7 +704,7 @@ class DiagnosticScriptTests(unittest.TestCase):
             "_stat = os.stat\n"
             "def stat(path, *args, **kwargs):\n"
             "    if os.fspath(path) == os.environ['STATE_DB_PATH']:\n"
-            "        open(os.environ['HANG_MARK'], 'w').close()\n"
+            "        with open(os.environ['HANG_MARK'], 'w') as fh: fh.write(repr(__import__('time').time()))\n"
             "        time.sleep(3600)\n"
             "    return _stat(path, *args, **kwargs)\n"
             "os.stat = stat\n"
@@ -735,7 +739,7 @@ class DiagnosticScriptTests(unittest.TestCase):
             "                pass\n"
             "            os.set_blocking(w, True)\n"
             "        os.dup2(w, 1)\n"
-            "        open(os.environ['HANG_MARK'], 'w').close()\n"
+            "        with open(os.environ['HANG_MARK'], 'w') as fh: fh.write(repr(__import__('time').time()))\n"
             "        time.sleep(3600)\n"
             "    return _stat(path, *args, **kwargs)\n"
             "os.stat = stat\n"
@@ -761,7 +765,7 @@ class DiagnosticScriptTests(unittest.TestCase):
             "_stat = os.stat\n"
             "def stat(path, *args, **kwargs):\n"
             "    if os.fspath(path) == os.environ['STATE_DB_PATH']:\n"
-            "        open(os.environ['HANG_MARK'], 'w').close()\n"
+            "        with open(os.environ['HANG_MARK'], 'w') as fh: fh.write(repr(__import__('time').time()))\n"
             "        time.sleep(3600)\n"
             "    return _stat(path, *args, **kwargs)\n"
             "os.stat = stat\n"
