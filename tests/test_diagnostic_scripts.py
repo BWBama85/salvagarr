@@ -2,7 +2,8 @@
 
 Each script runs against a fake ``docker`` on PATH: ``docker exec ... python3 -``
 runs the embedded Python with this checkout's package, so the scripts' own code
-is exercised against a temporary state database and directory tree.
+is exercised against a temporary state database and directory tree and a stub
+qBittorrent WebUI.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import tempfile
 import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -47,6 +49,8 @@ if cmd == "inspect":
         open(replaced, "w").close()  # recreated right after this state line
     if "{{{{.Id}}}}" in args:
         print("c" * 64)
+    if "{{{{.State.Running}}}}" in args:
+        print("true")
     sys.exit(0)
 if cmd != "exec":
     sys.exit(f"fake docker: unsupported {{cmd}}")
@@ -72,8 +76,13 @@ if "I" in letters:
     # still come from PYTHONPATH, but the working directory is never searched.
     script = "import sys as _s; _s.path[:] = [p for p in _s.path if p not in ('', '.')]; del _s\\n" + script
 args = ["python3"] + (["-B"] if "B" in letters else []) + ["-"] + command[dash + 1:]
+if "run_once" not in script and "dry_run" in script and os.environ.get("FAKE_GUARD_FAIL"):
+    sys.exit(1)
 args[0] = sys.executable
-sys.exit(subprocess.run(args, env=env, input=script, text=True).returncode)
+rc = subprocess.run(args, env=env, input=script, text=True).returncode
+if replaced and "run_once" not in script:
+    open(replaced, "w").close()  # recreated right after the dry-run guard
+sys.exit(rc)
 """
 
 
@@ -129,6 +138,36 @@ sqlite3.connect = connect
 """
 
 
+class _QbitHandler(BaseHTTPRequestHandler):
+    torrents: list = []
+    default_save_path = ""
+    fail = False
+
+    def log_message(self, *args) -> None:  # noqa: D401 - silence the test server
+        return
+
+    def _send(self, body: str, status: int = 200) -> None:
+        data = body.encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self) -> None:
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self._send("Ok.")
+
+    def do_GET(self) -> None:
+        if self.fail:
+            self._send("down", 500)
+        elif self.path.startswith("/api/v2/app/defaultSavePath"):
+            self._send(self.default_save_path)
+        elif self.path.startswith("/api/v2/torrents/info"):
+            self._send(json.dumps(self.torrents))
+        else:
+            self._send("", 404)
+
+
 class DiagnosticScriptTests(unittest.TestCase):
     def setUp(self) -> None:
         if shutil.which("bash") is None:
@@ -147,11 +186,19 @@ class DiagnosticScriptTests(unittest.TestCase):
         self.config.mkdir()
         self.state = self.config / "state.sqlite3"
 
+        handler = type("Handler", (_QbitHandler,), {"torrents": [], "default_save_path": str(self.data)})
+        self.handler = handler
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
         self.env = {
             "PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}",
             "PYTHONPATH": str(REPO / "src"),
             "HOME": str(self.tmp),
             "TMPDIR": str(self.tmp),
+            "QBITTORRENT_URL": f"http://127.0.0.1:{self.server.server_address[1]}",
             "PLEX_URL": "http://plexuser:hunter2@plex.local:32400/path?X-Plex-Token=tok-secret",
             "QBITTORRENT_USERNAME": "qbit-login-name",
             "QBITTORRENT_PASSWORD": "line-one\nline-two-secret",
@@ -697,7 +744,7 @@ class DiagnosticScriptTests(unittest.TestCase):
 
     def test_an_invalid_container_name_is_refused_without_echo(self) -> None:
         for value in ("--help", "http://u:cn-secret@host", ""):
-            for script in READERS:
+            for script in READERS + ("fresh-check.sh",):
                 with self.subTest(script=script, value=value):
                     result = self.run_script(script, CONTAINER=value)
 
@@ -838,9 +885,10 @@ class DiagnosticScriptTests(unittest.TestCase):
         (workdir / "unraid_cache_cleaner.py").write_text(
             f"open({str(marker)!r}, 'w').close()\nraise ImportError('shadow module')\n"
         )
-        for script in READERS:
+        cases = [(script, {}) for script in READERS] + [("fresh-check.sh", {"WATCH_PATHS": str(self.data)})]
+        for script, extra in cases:
             with self.subTest(script=script):
-                result = self.run_script(script, cwd=workdir)
+                result = self.run_script(script, cwd=workdir, **extra)
 
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertFalse(marker.exists(), result.stdout + result.stderr)
@@ -1525,6 +1573,414 @@ class DiagnosticScriptTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("### 2.", result.stdout)
         self.assertIn("audit INCOMPLETE", result.stdout)
+
+    # -- fresh-check.sh --------------------------------------------------------
+
+    def test_fresh_check_summarizes_its_own_scan(self) -> None:
+        orphan = self.data / "rel" / "a.mkv"
+        orphan.parent.mkdir()
+        orphan.write_bytes(b"x" * 5)
+        os.utime(orphan, (1, 1))
+        (self.config / "last-run.json").write_text(json.dumps({"actions": [], "watch_roots": ["/old"]}))
+
+        result = self.run_script(
+            "fresh-check.sh", WATCH_PATHS=str(self.data), ORPHAN_GRACE_SECONDS="0",
+            MIN_FILE_AGE_SECONDS="0",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        out = result.stdout
+        self.assertIn("would delete: 1 files", out)
+        self.assertIn(f"   1  {self.data / 'rel'}", out)
+        self.assertRegex(out, rf"\s1 links\s+5 bytes\s+{orphan}")
+        self.assertNotIn("/old", out)
+        self.assertTrue(orphan.exists())
+        self.assertIn("dry run only, nothing deleted", out)
+
+    def test_fresh_check_treats_a_configuration_the_scan_cannot_start_with_as_a_scan_failure(self) -> None:
+        blocker = self.tmp / "not-a-dir"
+        blocker.write_text("x")
+
+        result = self.run_script(
+            "fresh-check.sh", WATCH_PATHS=str(self.data), REPORT_PATH=str(blocker / "last-run.json")
+        )
+
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("ERROR: the scan failed", result.stdout)
+        self.assertIn("run it yourself", result.stdout)
+        self.assertNotIn("not-a-dir", result.stdout + result.stderr)
+
+    def test_fresh_check_treats_a_log_level_the_scan_cannot_use_as_a_scan_failure(self) -> None:
+        result = self.run_script("fresh-check.sh", WATCH_PATHS=str(self.data), LOG_LEVEL="BASIC_FORMAT")
+
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("run it yourself", result.stdout)
+        self.assertFalse(self.state.exists())
+
+    def test_fresh_check_survives_an_ascii_output_stream(self) -> None:
+        accented = self.data / "Am\u00e9lie"
+        accented.mkdir()
+
+        result = self.run_script("fresh-check.sh", WATCH_PATHS=str(accented), PYTHONIOENCODING="ascii")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Am\\xe9lie", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_fresh_check_groups_files_by_top_level_folder(self) -> None:
+        for name in ("a.mkv", "b.mkv", "show/e1.mkv"):
+            path = self.data / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("x")
+            os.utime(path, (1, 1))
+
+        result = self.run_script(
+            "fresh-check.sh", WATCH_PATHS=str(self.data), ORPHAN_GRACE_SECONDS="0", MIN_FILE_AGE_SECONDS="0"
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("would delete: 3 files,", result.stdout)
+        self.assertIn("in 2 top-level folders", result.stdout)
+        self.assertIn(f"   2  {self.data}\n", result.stdout)
+        self.assertIn(f"   1  {self.data / 'show'}\n", result.stdout)
+
+    def test_fresh_check_skips_a_sample_that_is_not_a_regular_file(self) -> None:
+        os.mkfifo(self.data / "pipe")
+        os.utime(self.data / "pipe", (1, 1))
+
+        result = self.run_script(
+            "fresh-check.sh", WATCH_PATHS=str(self.data), ORPHAN_GRACE_SECONDS="0", MIN_FILE_AGE_SECONDS="0"
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"(not a regular file now; not checked)  {self.data / 'pipe'}", result.stdout)
+
+    def test_fresh_check_counts_eligible_files_outside_its_roots(self) -> None:
+        StateStore(self.state)._connection.close()
+        elsewhere = self.tmp / "elsewhere" / "old.mkv"
+        self.seed_candidate(elsewhere, size=3, mtime=1, first_seen=1)
+        hook = self.tmp / "hook"
+        hook.mkdir()
+        # The running service re-adds a candidate under another root right after
+        # this scan's sync, before its eligibility query.
+        (hook / "sitecustomize.py").write_text(
+            "import os, sqlite3, time\n"
+            "from unraid_cache_cleaner.state import StateStore\n"
+            "_sync = StateStore.sync_candidates\n"
+            f"paths = [({str(elsewhere)!r}, 3), ('relative-secret/x', 5 * 10**9), ('/data/nul\\x00secret', 3),\n"
+            f"         ({str(self.data) + '/./dot.mkv'!r}, 3), ({str(self.data / 'frac.mkv')!r}, 1.5),\n"
+            f"         ({str(self.data / 'neg.mkv')!r}, -5)]\n"
+            "def sync(self, *args, **kwargs):\n"
+            "    _sync(self, *args, **kwargs)\n"
+            "    with self._connection:\n"
+            "        for path, size in paths:\n"
+            "            self._connection.execute('INSERT OR REPLACE INTO candidates VALUES (?, ?, 1, 1, 1)', (path, size))\n"
+            "StateStore.sync_candidates = sync\n"
+        )
+
+        result = self.run_script(
+            "fresh-check.sh", WATCH_PATHS=str(self.data), PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}",
+            FRESH_CHECK_LIST="1",
+        )
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("would delete: 1 files,", result.stdout)
+        self.assertIn("in 0 top-level folders", result.stdout)
+        self.assertIn("eligible in the state database: 6 rows, byte total withheld", result.stdout)
+        self.assertIn("1  outside this scan's watch roots", result.stdout)
+        self.assertIn("5  withheld from the preview: an invalid stored path, size or time", result.stdout)
+        self.assertNotIn("frac.mkv", result.stdout)
+        self.assertNotIn("neg.mkv", result.stdout)
+        self.assertNotIn("dot.mkv", result.stdout)
+        self.assertNotRegex(result.stdout, r"\b1 bytes|-5 bytes")
+        # Only the valid row reached the actions history.
+        conn = sqlite3.connect(self.state)
+        rows = conn.execute("SELECT path, size FROM actions").fetchall()
+        conn.execute("DELETE FROM candidates")
+        conn.commit()
+        conn.close()
+        self.assertEqual(rows, [(str(elsewhere), 3)])
+        audit = self.run_script("disk-space-audit.sh")
+        self.assertEqual(audit.returncode, 0, audit.stdout + audit.stderr)
+        self.assertRegex(audit.stdout, r"dry-run previews \(one per eligible file per scan\)\s+1\s")
+        self.assertNotIn("secret", result.stdout + result.stderr)
+
+    def test_fresh_check_refuses_a_watch_path_that_is_not_absolute(self) -> None:
+        for value in ("file:downloads?token=wp-secret", f"{self.data.parent}/./data",
+                      f"{self.data},/data/source?token=first,/wp-secret-tail"):
+            with self.subTest(value=value):
+                result = self.run_script("fresh-check.sh", WATCH_PATHS=value)
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("must be a normalized absolute path", result.stderr)
+                self.assertNotIn("wp-secret", result.stdout + result.stderr)
+                self.assertFalse(self.state.exists())
+
+    def test_fresh_check_leaves_the_report_alone_and_can_list_every_file(self) -> None:
+        report = self.config / "last-run.json"
+        report.write_text("previous report")
+        orphan = self.data / "rel" / "a.mkv"
+        orphan.parent.mkdir()
+        orphan.write_text("x")
+        os.utime(orphan, (1, 1))
+
+        result = self.run_script(
+            "fresh-check.sh", WATCH_PATHS=str(self.data), ORPHAN_GRACE_SECONDS="0", MIN_FILE_AGE_SECONDS="0",
+            REPORT_PATH="/dev/stdout", FRESH_CHECK_LIST="1",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('"actions"', result.stdout)
+        self.assertIn(f"every would-delete file (FRESH_CHECK_LIST=1)", result.stdout)
+        self.assertIn(f"1 bytes  {orphan}", result.stdout)
+        self.assertEqual(report.read_text(), "previous report")
+
+        # The configured REPORT_PATH itself, a regular file, keeps its bytes too.
+        result = self.run_script(
+            "fresh-check.sh", WATCH_PATHS=str(self.data), ORPHAN_GRACE_SECONDS="0", MIN_FILE_AGE_SECONDS="0",
+            REPORT_PATH=str(report),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("would delete: 1 files", result.stdout)
+        self.assertEqual(report.read_text(), "previous report")
+
+    def test_fresh_check_never_shows_a_path_with_a_uri_shaped_part(self) -> None:
+        odd = self.data / "file:a?token=fc-secret.mkv"
+        odd.write_text("x")
+        os.utime(odd, (1, 1))
+
+        result = self.run_script(
+            "fresh-check.sh", WATCH_PATHS=str(self.data),
+            ORPHAN_GRACE_SECONDS="0", MIN_FILE_AGE_SECONDS="0", FRESH_CHECK_LIST="1",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("fc-secret", result.stdout + result.stderr)
+        self.assertIn("a path with a URI-shaped part, not shown", result.stdout)
+
+    def test_fresh_check_never_scans_a_container_recreated_after_its_guard(self) -> None:
+        mark = self.tmp / "replaced"
+
+        result = self.run_script("fresh-check.sh", WATCH_PATHS=str(self.data), FAKE_REPLACED_MARK=str(mark))
+
+        self.assertTrue(mark.exists())
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("DRY_RUN is effectively TRUE", result.stdout)
+        self.assertNotIn("scan finished", result.stdout)
+
+    def test_fresh_check_shows_no_stored_path_by_default(self) -> None:
+        folder = self.data / "plainfolder-zq"
+        folder.mkdir()
+        orphan = folder / "plainfile-zq.mkv"
+        orphan.write_text("x")
+        os.utime(orphan, (1, 1))
+
+        result = self.run_script(
+            "fresh-check.sh", WATCH_PATHS=str(self.data),
+            ORPHAN_GRACE_SECONDS="0", MIN_FILE_AGE_SECONDS="0", FRESH_CHECK_LIST="1", SHOW_PATHS="",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("would delete: 1 files", result.stdout)
+        self.assertIn("every would-delete file (FRESH_CHECK_LIST=1)", result.stdout)
+        for name in ("plainfolder-zq", "plainfile-zq", str(self.data)):
+            self.assertNotIn(name, result.stdout + result.stderr)
+
+    def test_fresh_check_forces_dry_run_on_its_scan(self) -> None:
+        hook = self.tmp / "hook"
+        hook.mkdir()
+        log = self.tmp / "dry-run.log"
+        # Logs the DRY_RUN each configuration load sees.
+        (hook / "sitecustomize.py").write_text(
+            "import os\n"
+            "from unraid_cache_cleaner.config import Config\n"
+            "_from_env = Config.from_env.__func__\n"
+            "def from_env(cls):\n"
+            "    with open(os.environ['DRY_RUN_LOG'], 'a') as fh:\n"
+            "        fh.write(repr(os.environ.get('DRY_RUN')) + '\\n')\n"
+            "    return _from_env(cls)\n"
+            "Config.from_env = classmethod(from_env)\n"
+        )
+
+        result = self.run_script(
+            "fresh-check.sh", WATCH_PATHS=str(self.data), DRY_RUN="on",
+            PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}", DRY_RUN_LOG=str(log),
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("scan finished", result.stdout)
+        # The guard reads the container's own value; the scan runs with DRY_RUN=true.
+        self.assertEqual(log.read_text().split(), ["'on'", "'true'"])
+
+    def test_fresh_check_stops_when_the_scan_fails_without_echoing_it(self) -> None:
+        self.handler.fail = True
+
+        result = self.run_script(
+            "fresh-check.sh", WATCH_PATHS=str(self.data), QBITTORRENT_URL="http://u:pw-secret@127.0.0.1:1"
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ERROR: the scan failed (QbittorrentClientError)", result.stdout)
+        self.assertNotIn("pw-secret", result.stdout + result.stderr)
+        self.assertNotIn("hardlink count", result.stdout)
+
+    def test_fresh_check_reports_a_logging_failure_before_the_watch_paths_refusal(self) -> None:
+        result = self.run_script("fresh-check.sh", LOG_LEVEL="BASIC_FORMAT")
+
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("run it yourself", result.stdout)
+
+    def test_fresh_check_creates_no_directory_for_a_refused_configuration(self) -> None:
+        result = self.run_script(
+            "fresh-check.sh", cwd=self.tmp, WATCH_PATHS=str(self.data), STATE_DB_PATH="file:diagnostic-zq/state.sqlite3"
+        )
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("STATE_DB_PATH must be the service's database file", result.stderr)
+        self.assertFalse((self.tmp / "file:diagnostic-zq").exists())
+
+    def test_fresh_check_refuses_an_in_memory_or_uri_state_database(self) -> None:
+        for value in (":memory:", "file:state.sqlite3?mode=rwc"):
+            with self.subTest(value=value):
+                result = self.run_script("fresh-check.sh", WATCH_PATHS=str(self.data), STATE_DB_PATH=value)
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("STATE_DB_PATH must be the service's database file", result.stderr)
+                self.assertNotIn("would delete", result.stdout)
+
+    def test_fresh_check_accepts_a_relative_database_name_with_a_colon(self) -> None:
+        result = self.run_script(
+            "fresh-check.sh", cwd=self.config, WATCH_PATHS=str(self.data), STATE_DB_PATH="2026:state.sqlite3"
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((self.config / "2026:state.sqlite3").exists())
+
+    def test_fresh_check_hides_a_scheme_relative_root(self) -> None:
+        result = self.run_script("fresh-check.sh", WATCH_PATHS=f"{self.data},//tracker.example/dl?token=sr-secret")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("must be a normalized absolute path", result.stderr)
+        self.assertNotIn("sr-secret", result.stdout + result.stderr)
+
+    def test_fresh_check_totals_sizes_when_only_a_path_is_malformed(self) -> None:
+        hook = self.tmp / "hook"
+        hook.mkdir()
+        (hook / "sitecustomize.py").write_text(
+            "from unraid_cache_cleaner.state import StateStore\n"
+            "_sync = StateStore.sync_candidates\n"
+            "def sync(self, *args, **kwargs):\n"
+            "    _sync(self, *args, **kwargs)\n"
+            "    with self._connection:\n"
+            "        self._connection.execute(\"INSERT OR REPLACE INTO candidates VALUES ('relative/x', 5, 1, 1, 1)\")\n"
+            "StateStore.sync_candidates = sync\n"
+        )
+
+        result = self.run_script(
+            "fresh-check.sh", WATCH_PATHS=str(self.data), PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}"
+        )
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("would delete: 0 files,", result.stdout)
+        self.assertIn("in 0 top-level folders", result.stdout)
+        self.assertIn("eligible in the state database: 1 rows, 5 bytes (0.00 GB)", result.stdout)
+        self.assertNotIn("byte total withheld", result.stdout)
+        self.assertIn("1  withheld from the preview", result.stdout)
+        self.assertNotIn("relative/x", result.stdout)
+
+    def test_fresh_check_withholds_a_text_size_and_keeps_the_healthy_rows(self) -> None:
+        hook = self.tmp / "hook"
+        hook.mkdir()
+        healthy = self.data / "healthy.mkv"
+        (hook / "sitecustomize.py").write_text(
+            "from unraid_cache_cleaner.state import StateStore\n"
+            "_sync = StateStore.sync_candidates\n"
+            "def sync(self, *args, **kwargs):\n"
+            "    _sync(self, *args, **kwargs)\n"
+            "    with self._connection:\n"
+            "        self._connection.execute(\"INSERT OR REPLACE INTO candidates VALUES (?, 'size-secret', 1, 1, 1)\",\n"
+            f"                                 ({str(self.data / 'text.mkv')!r},))\n"
+            "        self._connection.execute(\"INSERT OR REPLACE INTO candidates VALUES (?, 7, 1, 1, 1)\",\n"
+            f"                                 ({str(healthy)!r},))\n"
+            "        self._connection.execute(\"INSERT OR REPLACE INTO candidates VALUES (?, 2, 'when', 1, 1)\",\n"
+            f"                                 ({str(self.data / 'textmtime.mkv')!r},))\n"
+            "        self._connection.execute(\"INSERT OR REPLACE INTO candidates VALUES (?, 2, 1, CAST(X'FF31' AS TEXT), 1)\",\n"
+            f"                                 ({str(self.data / 'badutf8.mkv')!r},))\n"
+            "StateStore.sync_candidates = sync\n"
+        )
+
+        result = self.run_script(
+            "fresh-check.sh", WATCH_PATHS=str(self.data), PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}"
+        )
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("would delete: 1 files,", result.stdout)
+        self.assertIn("in 1 top-level folders", result.stdout)
+        self.assertIn("eligible in the state database: 4 rows, byte total withheld", result.stdout)
+        self.assertIn("3  withheld from the preview", result.stdout)
+        self.assertNotIn("size-secret", result.stdout + result.stderr)
+        conn = sqlite3.connect(self.state)
+        rows = conn.execute("SELECT path, status FROM actions").fetchall()
+        conn.close()
+        self.assertEqual(rows, [(str(healthy), "would_delete")])
+
+    def test_fresh_check_withholds_an_infinite_first_seen(self) -> None:
+        target = self.data / "old.mkv"
+        target.write_bytes(b"x")
+        os.utime(target, (1, 1))
+        StateStore(self.state)._connection.close()
+        # Damaged before this scan; the candidate sync keeps first_seen.
+        self.seed_candidate(target, size=1, mtime=1, first_seen=float("-inf"))
+
+        result = self.run_script("fresh-check.sh", WATCH_PATHS=str(self.data))
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("would delete: 0 files", result.stdout)
+        self.assertIn("1  withheld from the preview", result.stdout)
+        conn = sqlite3.connect(self.state)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM actions").fetchone()[0], 0)
+        conn.close()
+
+    def test_fresh_check_refuses_inferred_roots(self) -> None:
+        result = self.run_script("fresh-check.sh")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("set WATCH_PATHS", result.stderr)
+        self.assertFalse(self.state.exists())
+
+    def test_fresh_check_refuses_when_dry_run_cannot_be_read(self) -> None:
+        result = self.run_script("fresh-check.sh", FAKE_GUARD_FAIL="1")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("the dry-run check did not pass", result.stdout)
+        self.assertNotIn("running a fresh scan", result.stdout)
+
+    def test_fresh_check_with_another_invalid_setting(self) -> None:
+        result = self.run_script("fresh-check.sh", DRY_RUN="true", MIN_FILE_AGE_SECONDS="abc")
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("run it yourself", result.stdout)
+
+        result = self.run_script("fresh-check.sh", DRY_RUN="maybe", MIN_FILE_AGE_SECONDS="abc")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("REFUSING TO RUN", result.stdout)
+        self.assertNotIn("running a fresh scan", result.stdout)
+
+    def test_fresh_check_refuses_an_empty_or_malformed_dry_run(self) -> None:
+        for value in ("", "\n", " maybe ", "http://u:dry-secret@host"):
+            with self.subTest(value=value):
+                result = self.run_script("fresh-check.sh", DRY_RUN=value)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("REFUSING TO RUN", result.stdout)
+                self.assertNotIn("running a fresh scan", result.stdout)
+                self.assertNotIn("dry-secret", result.stdout + result.stderr)
+
+    def test_fresh_check_refuses_live_mode(self) -> None:
+        result = self.run_script("fresh-check.sh", DRY_RUN="false")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("REFUSING TO RUN", result.stdout)
+        self.assertNotIn("running a fresh scan", result.stdout)
 
 
 if __name__ == "__main__":
