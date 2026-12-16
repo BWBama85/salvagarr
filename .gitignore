@@ -12,6 +12,6 @@ dist/
 !.claude/settings.json
 .DS_Store
 
-# /implement-issue runtime state (markers, gh-err temp) — never committed
+# Local agent scratch state (the deletion rule lets an agent remove files here) — never committed
 .claude/state/
 

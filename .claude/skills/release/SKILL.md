@@ -12,7 +12,9 @@ Cut a versioned release of `unraid-cache-cleaner` end-to-end and surface the res
 
 > **Bespoke, not ported.** getrich's `release` skill drives `git-cliff` + `cliff.toml` + `scripts/release.mjs` + a deploy workflow — none of which exist here. This is a from-scratch rewrite: **stdlib-only, `gh`/`git` directly**, no changelog engine, no deploy step. Only the portable ideas were kept (preflight, release-goal gate, authored notes discipline, milestone roll, fix-forward safety).
 
-**$ARGUMENTS** — bump level (`patch` | `minor` | `major`), or `--version vX.Y.Z` for an explicit version, or `--dry-run [bump]` to preview without committing/pushing. Default: `patch`. Add `--auto-changelog` to draft the `CHANGELOG.md` section mechanically from `git log` instead of authoring the highlights by hand (opt-in; see [CHANGELOG.md](#changelogmd--authored-by-default-or---auto-changelog)). The **first** release ignores the bump arg and is always **`v1.0.0`** (owner-locked decision).
+> **How it runs.** The baseline's `/release` is a personal skill, so it takes precedence over this project skill of the same name; it follows this file because the `Release:` line of the baseline block in `AGENTS.md` names it. `$ARGUMENTS` below is what `/release` was given. The `chore(release)` commit is this project's one sanctioned direct commit to `main` (`CLAUDE.md`), so it lands with the tag below rather than through a pull request.
+
+**$ARGUMENTS** — bump level (`patch` | `minor` | `major`), or `--version vX.Y.Z` (or a bare `vX.Y.Z`) for an explicit version, or `--dry-run [bump]` to preview without committing/pushing. Default: `patch`. Add `--auto-changelog` to draft the `CHANGELOG.md` section mechanically from `git log` instead of authoring the highlights by hand (opt-in; see [CHANGELOG.md](#changelogmd--authored-by-default-or---auto-changelog)). The **first** release ignores the bump arg and is always **`v1.0.0`** (owner-locked decision).
 
 ## What a release is here
 
@@ -29,20 +31,27 @@ Resolve `$ARGUMENTS` up front so the goal gate (dry-run skip) and version comput
 setopt sh_word_split 2>/dev/null || true    # zsh: split $ARGUMENTS on spaces like bash
 LEVEL="patch"; EXPLICIT_VERSION=""; DRY_RUN=0; AUTO_CHANGELOG=0; _next_ver=""
 for arg in $ARGUMENTS; do
+  if [ -n "$_next_ver" ]; then   # the --version value: never another flag
+    printf '%s' "$arg" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "ERROR: --version needs vX.Y.Z (got '$arg')"; exit 1; }
+    EXPLICIT_VERSION="$arg"; _next_ver=""; continue
+  fi
   case "$arg" in
     patch|minor|major) LEVEL="$arg" ;;
     --dry-run)         DRY_RUN=1 ;;
     --auto-changelog)  AUTO_CHANGELOG=1 ;;
     --version)         _next_ver=1 ;;         # value is the next token
     --version=*)       EXPLICIT_VERSION="${arg#--version=}" ;;
-    v[0-9]*)           [ -n "$_next_ver" ] && { EXPLICIT_VERSION="$arg"; _next_ver=""; } ;;
+    v[0-9]*)           EXPLICIT_VERSION="$arg" ;;   # a bare version
+    *)                 echo "ERROR: unrecognized argument '$arg'"; exit 1 ;;
   esac
 done
+# Never fall back to the default patch bump for an argument that was not understood.
+[ -n "$_next_ver" ] && { echo "ERROR: --version needs a value"; exit 1; }
 # Reject a malformed explicit version before it can ever become a tag: publish.yml
 # only builds the versioned image for tags matching v*, so `1.2.0` or `v1.2` would
 # create a Release with no versioned GHCR image.
 if [ -n "$EXPLICIT_VERSION" ] && ! printf '%s' "$EXPLICIT_VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-  echo "ERROR: --version must be vX.Y.Z (got '$EXPLICIT_VERSION')"; exit 1
+  echo "ERROR: the version must be vX.Y.Z (got '$EXPLICIT_VERSION')"; exit 1
 fi
 echo "level=$LEVEL explicit=${EXPLICIT_VERSION:-none} dry_run=$DRY_RUN auto_changelog=$AUTO_CHANGELOG"
 ```
@@ -99,11 +108,14 @@ The gate **hard-fails** (`exit 1`) when any blocker is open — a `gh issue list
 Uses `LEVEL` / `EXPLICIT_VERSION` from **Parse the invocation**. `--version vX.Y.Z` overrides the bump level; otherwise bump the newest tag (or `v1.0.0` on the first cut). The tag-existence guard runs here, once `$VERSION` is known but still before any file is touched.
 
 ```bash
+# Newest existing release tag (vMAJOR.MINOR.PATCH only).
+LATEST="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !seen++')"
+if [ -z "$LATEST" ] && [ -n "$EXPLICIT_VERSION" ] && [ "$EXPLICIT_VERSION" != "v1.0.0" ]; then
+  echo "ERROR: the first cut is always v1.0.0 (got '$EXPLICIT_VERSION')"; exit 1
+fi
 if [ -n "$EXPLICIT_VERSION" ]; then
   VERSION="$EXPLICIT_VERSION"
 else
-  # Newest existing release tag (vMAJOR.MINOR.PATCH only).
-  LATEST="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)"
   if [ -z "$LATEST" ]; then
     VERSION="v1.0.0"                       # owner-locked first cut
   else
@@ -147,7 +159,7 @@ Prepend a new section to `CHANGELOG.md` (create the file on the first cut). Form
 **Gather the window first — don't write from memory.** For the first cut there is no previous tag, so summarize the project to date from merged PRs; afterwards the range is `<previous tag>..HEAD`:
 
 ```bash
-PREV="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)"
+PREV="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !seen++')"
 RANGE="${PREV:+$PREV..}HEAD"
 git log $RANGE --no-merges --pretty='- %s (%h)'    # the raw commit list
 gh pr list --state merged --base main --limit 60 --json number,title \
@@ -216,7 +228,7 @@ Never `--force`, never `--no-verify`. The three consequential writes — the ann
 > - **This skill's `allowed-tools: Bash`** grants *bare* `Bash`, which on its own would otherwise pre-approve every command it runs — including `git push` / `git tag` / `gh release create`.
 > - **A broad local `settings.local.json` grant** (e.g. `Bash(gh release *)` or `Bash(git push:*)`) would otherwise re-permit the writes on that one machine.
 >
-> The `ask` rules override both **when they are loaded**. `tests/test_release_permissions.py` guards them: it fails if a rule is dropped or a release write is reworded out from under its rule. `Bash(git push:*)` is repository-wide, so pushes from other flows (`/implement-issue`, `/resolve-pr-threads`) also prompt once; that breadth is deliberate — a narrower release-only pattern could be dodged by rewording the push.
+> The `ask` rules override both **when they are loaded**. `tests/test_release_permissions.py` guards them: it fails if a rule is dropped or a release write is reworded out from under its rule. `Bash(git push:*)` is repository-wide, so pushes from other flows (such as `/implement` pushing its branch) also prompt once; that breadth is deliberate — a narrower release-only pattern could be dodged by rewording the push.
 >
 > **⚠️ Residual gap — launch from the repository root.** Claude Code loads `settings.json` keys only from the **cwd's** `.claude/` folder, with *no* parent-directory fallback ([permissions docs](https://code.claude.com/docs/en/permissions#settings-discovery)), whereas skills *are* discovered up the tree. So launching `claude` from a **subdirectory** would still find this skill (and its bare `allowed-tools: Bash`) but would **not** load these project-root `ask` rules — re-opening the bypass. Project-scoped `ask` rules therefore fully cover only the normal root-launch case. Closing the subdir case needs one of: tightening this skill's `allowed-tools` off bare `Bash` (**#102** — not merely optional given this gap), or replicating the three `ask` rules in user-level `~/.claude/settings.json` / managed settings (which *do* load regardless of cwd). Until then: **run `/release` from the repo root.**
 

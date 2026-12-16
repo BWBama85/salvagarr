@@ -14,19 +14,6 @@
 					}
 				]
 			}
-		],
-		"Stop": [
-			{
-				"hooks": [
-					{
-						"type": "command",
-						"command": ".claude/scripts/implement-issue-gate.sh",
-						"args": [],
-						"timeout": 30,
-						"statusMessage": "Checking /implement-issue completion invariant"
-					}
-				]
-			}
 		]
 	},
 	"permissions": {
