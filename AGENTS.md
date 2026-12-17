@@ -23,4 +23,6 @@
 - Protect a file against every write path (redirects, cp/mv/tee, in-place editors, chmod, git restores, Python file, descriptor and truncation APIs), matched after normalising and resolving the path; add a case per write path.
 - Evaluate an expression to its runtime value (concatenated literals, escapes, aliased imports) before validating it, and refuse what will not evaluate.
 - State in operator docs only what the code guarantees, checked against the code path including its failure, fallback and dry-run cases; a docs rewrite keeps every still-true section, field name and anchor.
+- Make a forced stop (a watchdog's exit, a lock release) run in a `finally` around every best-effort step before it, so a step that cannot start or write cannot skip it; test that step failing.
+- Hand host values to code run in a container as its arguments, never through `docker exec` options, so no test double has to model Docker's option grammar.
 <!-- baseline:end -->

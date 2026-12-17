@@ -59,6 +59,58 @@ sys.exit(subprocess.run(args, env=env, input=script, text=True).returncode)
 """
 
 
+# Loaded by the embedded Python through PYTHONPATH: every SQLite connection a
+# script opens tries a write as soon as it is open, and logs whether SQLite refused
+# it as read-only.
+SQLITE_PROBE = """import os, sqlite3
+_connect = sqlite3.connect
+
+
+def connect(*args, **kwargs):
+    conn = _connect(*args, **kwargs)
+    try:
+        conn.execute("CREATE TABLE diag_probe (x)")
+        outcome = "accepted"
+    except sqlite3.OperationalError as exc:
+        outcome = "rejected" if "readonly" in str(exc) else "failed"
+    with open(os.environ["SQLITE_PROBE_LOG"], "a") as fh:
+        fh.write(outcome + "\\n")
+    return conn
+
+
+sqlite3.connect = connect
+"""
+
+
+# Loaded by the embedded Python through PYTHONPATH: right after a script's BEGIN
+# (before its first read fixes the snapshot), another connection commits a new
+# candidate first seen "now", as a running cleaner could.
+SQLITE_LATE_WRITER = """import os, sqlite3, time
+_connect = sqlite3.connect
+
+
+class _LateWriter(sqlite3.Connection):
+    def execute(self, sql, *args):
+        result = super().execute(sql, *args)
+        if sql.strip() == "BEGIN":
+            other = _connect(os.environ["STATE_DB_PATH"])
+            now = time.time()
+            other.execute("INSERT INTO candidates (path, size, mtime, first_seen, last_seen) VALUES (?, 1, ?, ?, ?)",
+                          (os.environ["LATE_PATH"], now - 10**6, now, now))
+            other.commit()
+            other.close()
+        return result
+
+
+def connect(*args, **kwargs):
+    kwargs.setdefault("factory", _LateWriter)
+    return _connect(*args, **kwargs)
+
+
+sqlite3.connect = connect
+"""
+
+
 class DiagnosticScriptTests(unittest.TestCase):
     def setUp(self) -> None:
         if shutil.which("bash") is None:
@@ -136,7 +188,7 @@ class DiagnosticScriptTests(unittest.TestCase):
             )
         conn.close()
 
-    # -- why-not-eligible.sh --------------------------------------------------
+    # -- why-not-eligible.sh and the checks every read-only report shares ----
 
     def test_why_not_eligible_evaluates_each_candidate_by_full_path(self) -> None:
         now = time.time()
@@ -188,6 +240,122 @@ class DiagnosticScriptTests(unittest.TestCase):
         self.assertIn(f"no state database at {self.state}, so no candidate is tracked there", result.stdout)
         self.assertFalse(self.state.exists())
 
+    def test_state_database_path_that_cannot_be_looked_up_is_a_failure(self) -> None:
+        loop = self.config / "loop.sqlite3"
+        loop.symlink_to(loop)
+        for script in READERS:
+            with self.subTest(script=script):
+                result = self.run_script(script, STATE_DB_PATH=str(loop))
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("cannot look up the state database", result.stdout + result.stderr)
+                self.assertNotIn("no state database at", result.stdout)
+
+    def test_database_readers_cannot_write(self) -> None:
+        StateStore(self.state)._connection.close()
+        probe = self.tmp / "probe"
+        probe.mkdir()
+        (probe / "sitecustomize.py").write_text(SQLITE_PROBE)
+        for script in READERS:
+            with self.subTest(script=script):
+                log = self.tmp / f"{script}.log"
+                result = self.run_script(
+                    script, PYTHONPATH=f"{probe}{os.pathsep}{REPO / 'src'}", SQLITE_PROBE_LOG=str(log)
+                )
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                outcomes = log.read_text().splitlines()
+                self.assertTrue(outcomes)
+                self.assertEqual(set(outcomes), {"rejected"})
+        conn = sqlite3.connect(self.state)
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        conn.close()
+        self.assertNotIn("diag_probe", tables)
+
+    def test_readers_hide_ordinary_configured_paths_without_show_paths(self) -> None:
+        present = self.config / "cfgplain-zq-present"
+        present.mkdir()
+        StateStore(present / "state.sqlite3")._connection.close()
+        missing = self.config / "cfgplain-zq-missing" / "state.sqlite3"
+        for script in READERS:
+            for db in (present / "state.sqlite3", missing):
+                with self.subTest(script=script, db=db.parent.name):
+                    result = self.run_script(
+                        script, STATE_DB_PATH=str(db), REPORT_PATH=str(self.config / "cfgplain-zq-report.json"),
+                        SHOW_PATHS="",
+                    )
+
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertNotIn("cfgplain-zq", result.stdout + result.stderr)
+                    self.assertIn("<path not shown; SHOW_PATHS=1 shows it>", result.stdout)
+
+    def test_readers_never_print_a_configured_credential(self) -> None:
+        now = time.time()
+        StateStore(self.state)._connection.close()
+        self.seed_candidate(self.data / "a.mkv", size=1, mtime=now, first_seen=now)
+        markers = ("hunter2", "tok-secret", "plexuser", "line-one", "line-two-secret", "hook-secret",
+                   "discord.example", "qbit-login-name", "qbuser", "qb-url-secret")
+        for script in READERS:
+            for show_paths in ("", "1"):
+                with self.subTest(script=script, show_paths=show_paths):
+                    result = self.run_script(
+                        script, SHOW_PATHS=show_paths, QBITTORRENT_URL="http://qbuser:qb-url-secret@qbit.local:8080"
+                    )
+
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    for marker in markers:
+                        self.assertNotIn(marker, result.stdout + result.stderr)
+
+    def test_action_row_text_is_never_printed(self) -> None:
+        now = time.time()
+        store = StateStore(self.state)
+        store.record_actions([
+            ActionRecord(path=self.data / "x", action="delete", status="http://u:label-secret@host", size=1, message=""),
+            ActionRecord(path=self.data / "y", action="delete", status="deleted", size=7, message="msg-secret"),
+            ActionRecord(path=self.data / "z", action="rmdir", status="deleted", size=0, message=""),
+        ], now)
+        store._connection.execute("UPDATE actions SET occurred_at = 'ts-secret' WHERE status = 'deleted'")
+        store._connection.commit()
+        store._connection.close()
+        for script in READERS:
+            with self.subTest(script=script):
+                result = self.run_script(script)
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                for secret in ("label-secret", "msg-secret", "ts-secret"):
+                    self.assertNotIn(secret, result.stdout + result.stderr)
+
+    def test_non_numeric_candidate_fields_are_failures_without_their_value(self) -> None:
+        now = time.time()
+        StateStore(self.state)._connection.close()
+        conn = sqlite3.connect(self.state)
+        with conn:
+            conn.execute(
+                "INSERT INTO candidates (path, size, mtime, first_seen, last_seen) VALUES (?, ?, ?, ?, ?)",
+                (str(self.data / "odd.mkv"), 5, "mtime-secret", now - 10**6, now),
+            )
+        conn.close()
+        for script in READERS:
+            with self.subTest(script=script):
+                result = self.run_script(script)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("mtime-secret", result.stdout + result.stderr)
+                self.assertRegex(result.stdout, "malformed")
+                self.assertIn(str(self.data / "odd.mkv"), result.stdout)
+
+    def test_readers_never_show_or_inspect_an_invalid_stored_path(self) -> None:
+        now = time.time()
+        StateStore(self.state)._connection.close()
+        self.seed_candidate(Path("creds-secret/file.mkv"), size=1, mtime=now, first_seen=now)
+        for script in READERS:
+            with self.subTest(script=script):
+                result = self.run_script(script)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("creds-secret", result.stdout + result.stderr)
+                self.assertIn("not shown", result.stdout)
+
     def test_why_not_eligible_treats_a_parent_replaced_by_a_file_as_gone(self) -> None:
         now = time.time()
         StateStore(self.state)._connection.close()
@@ -198,6 +366,55 @@ class DiagnosticScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("file no longer exists", result.stdout)
+
+    def test_readers_refuse_a_negative_candidate_size(self) -> None:
+        now = time.time()
+        StateStore(self.state)._connection.close()
+        self.seed_candidate(self.data / "neg.mkv", size=-100, mtime=now, first_seen=now)
+        for script in READERS:
+            with self.subTest(script=script):
+                result = self.run_script(script)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(str(self.data / "neg.mkv"), result.stdout)
+
+    def test_readers_refuse_a_fractional_candidate_size(self) -> None:
+        now = time.time()
+        StateStore(self.state)._connection.close()
+        self.seed_candidate(self.data / "half.mkv", size=1.5, mtime=now, first_seen=now)
+        for script in READERS:
+            with self.subTest(script=script):
+                result = self.run_script(script)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(str(self.data / "half.mkv"), result.stdout)
+
+    def test_an_in_memory_or_uri_state_database_is_refused(self) -> None:
+        StateStore(self.state)._connection.close()
+        cases = [
+            (value, text, script)
+            for value, text in ((":memory:", "STATE_DB_PATH is :memory:"),
+                                (f"file:{self.state}?mode=rwc&token=uri-secret", "STATE_DB_PATH is a SQLite URI"))
+            for script in READERS
+        ]
+        for value, text, script in cases:
+            with self.subTest(script=script, value=value):
+                result = self.run_script(script, STATE_DB_PATH=value)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(text, result.stdout + result.stderr)
+                self.assertNotIn("uri-secret", result.stdout + result.stderr)
+                self.assertNotIn("no state database at", result.stdout)
+
+    def test_state_database_that_is_not_a_regular_file_is_a_failure(self) -> None:
+        fifo = self.config / "state-fifo"
+        os.mkfifo(fifo)
+        for script in READERS:
+            with self.subTest(script=script):
+                result = self.run_script(script, STATE_DB_PATH=str(fifo))
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("is not a regular file", result.stdout + result.stderr)
 
     def test_why_not_eligible_withholds_the_sql_count_with_malformed_rows(self) -> None:
         now = time.time()
@@ -241,6 +458,17 @@ class DiagnosticScriptTests(unittest.TestCase):
         self.assertIn("now a symlink, which the scanner skips", result.stdout)
         self.assertNotIn("delta_vs_db", result.stdout)
 
+    def test_a_dangling_parent_directory_link_is_a_failure(self) -> None:
+        current = self.config / "current"
+        current.symlink_to(self.tmp / "missing-dir")
+        cases = [(script, {"STATE_DB_PATH": str(current / "state.sqlite3")}) for script in READERS]
+        for script, extra in cases:
+            with self.subTest(script=script, extra=extra):
+                result = self.run_script(script, **extra)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("runs through a symlink to a missing file", result.stdout + result.stderr)
+
     def test_why_not_eligible_shows_subsecond_drift(self) -> None:
         now = time.time()
         StateStore(self.state)._connection.close()
@@ -253,6 +481,36 @@ class DiagnosticScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertRegex(result.stdout, r"delta_vs_db=0\.0[12]\d*s \(differs\)")
+
+    def test_invalid_utf8_text_marks_one_row_and_spares_the_others(self) -> None:
+        now = time.time()
+        StateStore(self.state)._connection.close()
+        healthy = self.data / "healthy.mkv"
+        self.seed_candidate(healthy, size=1, mtime=now, first_seen=now)
+        conn = sqlite3.connect(self.state)
+        with conn:
+            conn.execute(
+                "INSERT INTO candidates (path, size, mtime, first_seen, last_seen) "
+                "VALUES (?, 1, CAST(x'ff' AS TEXT), ?, ?)", (str(self.data / "bad.mkv"), now, now))
+        conn.close()
+
+        result = self.run_script("why-not-eligible.sh")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"{self.data / 'bad.mkv'}: malformed mtime", result.stdout)
+        self.assertRegex(result.stdout, rf"\[blocked\]\s+1\.00 B  {re.escape(str(healthy))}")
+
+    def test_a_threshold_beyond_sqlite_integers_is_reported_not_fatal(self) -> None:
+        now = time.time()
+        StateStore(self.state)._connection.close()
+        self.seed_candidate(self.data / "a.mkv", size=1, mtime=now, first_seen=now)
+        for value in (str(2**63), "9" * 400):
+            for script in READERS:
+                with self.subTest(script=script, digits=len(value)):
+                    result = self.run_script(script, ORPHAN_GRACE_SECONDS=value)
+
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertIn("outside SQLite's integer range", result.stdout)
 
     def test_why_not_eligible_gives_no_verdict_the_service_cannot_reach(self) -> None:
         StateStore(self.state)._connection.close()
@@ -303,6 +561,194 @@ class DiagnosticScriptTests(unittest.TestCase):
         self.assertNotIn("seen-secret", result.stdout + result.stderr)
         self.assertIn(f"{self.data / 'seen.mkv'}: malformed last_seen", result.stdout)
 
+    def test_paths_under_a_uri_shaped_watch_path_are_never_shown(self) -> None:
+        root = self.tmp / "https:" / "host" / "downloads?token=wr-secret"
+        root.mkdir(parents=True)
+        now = time.time()
+        StateStore(self.state)._connection.close()
+        self.seed_candidate(root / "a.mkv", size=1, mtime=now, first_seen=now)
+        for script in READERS:
+            with self.subTest(script=script):
+                # The configuration was corrected since; the stored paths still carry it.
+                result = self.run_script(script, cwd=self.tmp, WATCH_PATHS=str(self.data))
+
+                self.assertNotIn("wr-secret", result.stdout + result.stderr)
+                self.assertIn("a path with a URI-shaped part, not shown", result.stdout)
+
+    def test_stored_paths_are_shown_only_with_show_paths(self) -> None:
+        # A comma in a pasted URL left "/data/frag-secret-tail" as a saved root; the
+        # operator has since corrected WATCH_PATHS to its parent.
+        tail = self.data / "frag-secret-tail"
+        tail.mkdir()
+        now = time.time()
+        StateStore(self.state)._connection.close()
+        self.seed_candidate(tail / "a.mkv", size=1, mtime=now, first_seen=now)
+        for script in READERS:
+            with self.subTest(script=script):
+                result = self.run_script(script, WATCH_PATHS=str(self.data), SHOW_PATHS="")
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("frag-secret", result.stdout + result.stderr)
+                self.assertIn("<path not shown; SHOW_PATHS=1 shows it>", result.stdout)
+                shown = self.run_script(script, WATCH_PATHS=str(self.data))
+                self.assertIn(str(tail / "a.mkv"), shown.stdout)
+
+    def test_no_label_derived_from_a_hidden_configured_path_shows_part_of_it(self) -> None:
+        parent = self.config / "cfg-secret-dir"
+        parent.mkdir()
+        dangling = self.config / "dangle-secret"
+        dangling.symlink_to(self.tmp / "nowhere")
+        for db in (parent / "state?key=x", dangling / "state?key=x"):
+            with self.subTest(db=db.name, parent=db.parent.name):
+                for script in READERS:
+                    result = self.run_script(script, STATE_DB_PATH=str(db))
+
+                    self.assertNotIn("secret", result.stdout + result.stderr)
+
+    def test_infinite_timestamps_are_malformed_in_the_readers(self) -> None:
+        StateStore(self.state)._connection.close()
+        self.seed_candidate(self.data / "inf.mkv", size=1, mtime=1, first_seen=float("-inf"))
+        for script in READERS:
+            with self.subTest(script=script):
+                result = self.run_script(script)
+
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("malformed", result.stdout)
+                self.assertNotIn("ELIGIBLE", result.stdout)
+
+    def test_readers_judge_the_thresholds_without_a_database(self) -> None:
+        for script in READERS:
+            with self.subTest(script=script):
+                result = self.run_script(script, ORPHAN_GRACE_SECONDS=str(2**63))
+
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("no state database at", result.stdout)
+                self.assertIn("outside SQLite's integer range", result.stdout)
+                self.assertFalse(self.state.exists())
+
+    def test_a_url_inside_a_folder_name_is_never_shown(self) -> None:
+        now = time.time()
+        StateStore(self.state)._connection.close()
+        odd = self.data / "source=https:" / "tracker" / "dl?token=pf-secret" / "a.mkv"
+        self.seed_candidate(odd, size=1, mtime=now, first_seen=now)
+        self.seed_candidate(Path("//tracker.example/dl?token=pf-secret/b.mkv"), size=1, mtime=now, first_seen=now)
+        for script in READERS:
+            with self.subTest(script=script):
+                result = self.run_script(script)
+
+                self.assertNotIn("pf-secret", result.stdout + result.stderr)
+
+    def test_an_invalid_container_name_is_refused_without_echo(self) -> None:
+        for value in ("--help", "http://u:cn-secret@host", ""):
+            for script in READERS:
+                with self.subTest(script=script, value=value):
+                    result = self.run_script(script, CONTAINER=value)
+
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("not a valid container name or ID", result.stdout)
+                    self.assertNotIn("cn-secret", result.stdout + result.stderr)
+
+    # From the moment its hook hangs, a report must stop within its 2 s deadline (which
+    # started earlier, with the report), the watchdog's one second for its notice, and
+    # one second for the processes to exit. Start-up has its own, generous bound.
+    HANG_TO_EXIT_SECONDS = 4.0
+    def run_hung(self, script: str, hook: Path, **extra: str) -> subprocess.CompletedProcess:
+        mark = self.tmp / f"hung-{time.monotonic_ns()}"
+        started = time.monotonic()
+        result = self.run_script(
+            script, PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}", DIAG_DB_DEADLINE_SECONDS="2",
+            HANG_MARK=str(mark), **extra,
+        )
+        exited = time.time()
+
+        self.assertTrue(mark.exists(), "the simulated hang was never reached")
+        hung = exited - float(mark.read_text())
+        self.assertLess(hung, self.HANG_TO_EXIT_SECONDS, result.stdout + result.stderr)
+        self.assertLess(time.monotonic() - started, 60, result.stdout + result.stderr)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result
+
+    def test_readers_stop_when_the_database_turns_into_a_fifo_before_the_open(self) -> None:
+        hook = self.tmp / "hook"
+        hook.mkdir()
+        # The regular-file check has passed; the name is swapped for a FIFO before
+        # SQLite opens it, so the open blocks.
+        (hook / "sitecustomize.py").write_text(
+            "import os, sqlite3\n"
+            "_connect = sqlite3.connect\n"
+            "def connect(database, *args, **kwargs):\n"
+            "    target = os.environ['STATE_DB_PATH']\n"
+            "    if 'mode=ro' in str(database) and os.path.isfile(target):\n"
+            "        os.mkfifo(target + '.fifo')\n"
+            "        os.replace(target + '.fifo', target)\n"
+            "        with open(os.environ['HANG_MARK'], 'w') as fh: fh.write(repr(__import__('time').time()))\n"
+            "    return _connect(database, *args, **kwargs)\n"
+            "sqlite3.connect = connect\n"
+        )
+        for script in READERS:
+            with self.subTest(script=script):
+                db = self.config / f"{script}.sqlite3"
+                StateStore(db)._connection.close()
+
+                result = self.run_hung(script, hook, STATE_DB_PATH=str(db))
+
+                self.assertIn("did not finish within 2s", result.stdout)
+
+    def test_readers_stop_when_a_database_lookup_hangs(self) -> None:
+        StateStore(self.state)._connection.close()
+        hook = self.tmp / "hook"
+        hook.mkdir()
+        # The first stat of the database never returns, as on a hung mount.
+        (hook / "sitecustomize.py").write_text(
+            "import os, time\n"
+            "_stat = os.stat\n"
+            "def stat(path, *args, **kwargs):\n"
+            "    if os.fspath(path) == os.environ['STATE_DB_PATH']:\n"
+            "        with open(os.environ['HANG_MARK'], 'w') as fh: fh.write(repr(__import__('time').time()))\n"
+            "        time.sleep(3600)\n"
+            "    return _stat(path, *args, **kwargs)\n"
+            "os.stat = stat\n"
+        )
+        for script in READERS:
+            with self.subTest(script=script):
+                result = self.run_hung(script, hook)
+
+                self.assertIn("did not finish within 2s", result.stdout)
+
+    def test_readers_stop_on_time_when_their_output_is_full_or_closed(self) -> None:
+        StateStore(self.state)._connection.close()
+        hook = self.tmp / "hook"
+        hook.mkdir()
+        # The database lookup hangs after the output pipe was filled or closed.
+        (hook / "sitecustomize.py").write_text(
+            "import os, time\n"
+            "_stat = os.stat\n"
+            "_keep = []\n"
+            "def stat(path, *args, **kwargs):\n"
+            "    if os.fspath(path) == os.environ['STATE_DB_PATH']:\n"
+            "        r, w = os.pipe()\n"
+            "        if os.environ['PIPE_MODE'] == 'closed':\n"
+            "            os.close(r)\n"
+            "        else:\n"
+            "            _keep.append(r)\n"
+            "            os.set_blocking(w, False)\n"
+            "            try:\n"
+            "                while True:\n"
+            "                    os.write(w, b'x' * 4096)\n"
+            "            except BlockingIOError:\n"
+            "                pass\n"
+            "            os.set_blocking(w, True)\n"
+            "        os.dup2(w, 1)\n"
+            "        with open(os.environ['HANG_MARK'], 'w') as fh: fh.write(repr(__import__('time').time()))\n"
+            "        time.sleep(3600)\n"
+            "    return _stat(path, *args, **kwargs)\n"
+            "os.stat = stat\n"
+        )
+        for mode in ("full", "closed"):
+            for script in READERS:
+                with self.subTest(script=script, mode=mode):
+                    self.run_hung(script, hook, PIPE_MODE=mode)
+
     def test_readers_stop_on_time_when_the_timeout_notice_cannot_start(self) -> None:
         StateStore(self.state)._connection.close()
         hook = self.tmp / "hook"
@@ -319,19 +765,77 @@ class DiagnosticScriptTests(unittest.TestCase):
             "_stat = os.stat\n"
             "def stat(path, *args, **kwargs):\n"
             "    if os.fspath(path) == os.environ['STATE_DB_PATH']:\n"
+            "        with open(os.environ['HANG_MARK'], 'w') as fh: fh.write(repr(__import__('time').time()))\n"
             "        time.sleep(3600)\n"
             "    return _stat(path, *args, **kwargs)\n"
             "os.stat = stat\n"
         )
         for script in READERS:
             with self.subTest(script=script):
-                started = time.monotonic()
-                result = self.run_script(
-                    script, PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}", DIAG_DB_DEADLINE_SECONDS="2"
-                )
+                self.run_hung(script, hook)
 
-                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertLess(time.monotonic() - started, 30)
+    def test_scripts_never_import_from_the_containers_working_directory(self) -> None:
+        workdir = self.tmp / "workdir-zq"
+        workdir.mkdir()
+        marker = self.tmp / "shadow-loaded"
+        (workdir / "unraid_cache_cleaner.py").write_text(
+            f"open({str(marker)!r}, 'w').close()\nraise ImportError('shadow module')\n"
+        )
+        for script in READERS:
+            with self.subTest(script=script):
+                result = self.run_script(script, cwd=workdir)
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(marker.exists(), result.stdout + result.stderr)
+                self.assertNotIn("shadow module", result.stdout + result.stderr)
+
+    def test_readers_write_no_bytecode(self) -> None:
+        site = self.tmp / "site"
+        shutil.copytree(
+            REPO / "src" / "unraid_cache_cleaner",
+            site / "unraid_cache_cleaner",
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+
+        def bytecode() -> list[Path]:
+            return sorted(site.rglob("*.pyc"))
+
+        for script in READERS:
+            with self.subTest(script=script):
+                result = self.run_script(script, PYTHONPATH=str(site))
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(bytecode(), [], result.stdout + result.stderr)
+
+        # The same import without -B does write bytecode here, so the check above can see one.
+        subprocess.run(
+            [sys.executable, "-c", "import unraid_cache_cleaner.config"],
+            env={"PYTHONPATH": str(site)},
+            check=True,
+        )
+        self.assertNotEqual(bytecode(), [])
+
+    def test_readers_refuse_an_invalid_deadline_without_echo(self) -> None:
+        for value in ("http://u:dl-secret@host", "inf", "nan", "0", "301", ""):
+            for script in READERS:
+                with self.subTest(script=script, value=value):
+                    result = self.run_script(script, DIAG_DB_DEADLINE_SECONDS=value)
+
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("DIAG_DB_DEADLINE_SECONDS must be", result.stdout + result.stderr)
+                    self.assertNotIn("dl-secret", result.stdout + result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+
+    def test_dangling_database_links_are_failures(self) -> None:
+        db_link = self.config / "db-link.sqlite3"
+        db_link.symlink_to(self.tmp / "missing-target")
+        for script in READERS:
+            with self.subTest(script=script):
+                result = self.run_script(script, STATE_DB_PATH=str(db_link))
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("state database path", result.stdout + result.stderr)
+                self.assertIn("symlink to a missing file", result.stdout + result.stderr)
 
     def test_why_not_eligible_shows_a_newline_path_escaped_on_one_line(self) -> None:
         now = time.time()
@@ -344,6 +848,18 @@ class DiagnosticScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         verdict = next(line for line in result.stdout.splitlines() if line.startswith("[blocked]"))
         self.assertTrue(verdict.endswith(repr(str(odd))), verdict)
+
+    def test_eligibility_is_judged_at_the_database_snapshot(self) -> None:
+        StateStore(self.state)._connection.close()
+        late = self.tmp / "late"
+        late.mkdir()
+        (late / "sitecustomize.py").write_text(SQLITE_LATE_WRITER)
+        env = {"PYTHONPATH": f"{late}{os.pathsep}{REPO / 'src'}", "ORPHAN_GRACE_SECONDS": "0",
+               "MIN_FILE_AGE_SECONDS": "0"}
+        result = self.run_script("why-not-eligible.sh", LATE_PATH=str(self.data / "late-a.mkv"), **env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"[ELIGIBLE]", result.stdout)
+        self.assertIn("passing BOTH (eligible):    1", result.stdout)
 
     def test_why_not_eligible_fails_on_an_unreadable_database(self) -> None:
         self.state.write_text("not a database")
@@ -373,6 +889,19 @@ class DiagnosticScriptTests(unittest.TestCase):
         self.assertIn("file no longer exists", result.stdout)
         self.assertIn(str(locked / "movie.mkv"), result.stdout)
         self.assertNotIn("no cleanup performed", result.stdout)
+
+    def test_readers_hide_a_configured_path_written_with_three_slashes(self) -> None:
+        StateStore(self.state)._connection.close()
+        db = f"//{self.state}"  # "///..." as written; the effective path has one slash
+        for script in READERS:
+            for show_paths in ("", "1"):
+                with self.subTest(script=script, show_paths=show_paths):
+                    result = self.run_script(
+                        script, STATE_DB_PATH=db, REPORT_PATH=f"//{self.config / 'last-run.json'}",
+                        SHOW_PATHS=show_paths,
+                    )
+
+                    self.assertNotIn(str(self.config), result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
