@@ -25,4 +25,5 @@
 - State in operator docs only what the code guarantees, checked against the code path including its failure, fallback and dry-run cases; a docs rewrite keeps every still-true section, field name and anchor.
 - Make a forced stop (a watchdog's exit, a lock release) run in a `finally` around every best-effort step before it, so a step that cannot start or write cannot skip it; test that step failing.
 - Hand host values to code run in a container as its arguments, never through `docker exec` options, so no test double has to model Docker's option grammar.
+- Read a file whose size you must bound through an unbuffered descriptor, in a loop that never asks for more than the remaining allowance, where only `b""` ends it and a `None` (would block) fails; test a file that grows after `fstat` and a read that would block.
 <!-- baseline:end -->
