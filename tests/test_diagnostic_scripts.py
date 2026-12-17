@@ -1597,6 +1597,39 @@ class DiagnosticScriptTests(unittest.TestCase):
         self.assertTrue(orphan.exists())
         self.assertIn("dry run only, nothing deleted", out)
 
+    def test_fresh_check_fails_when_the_scan_skipped_a_watch_root(self) -> None:
+        result = self.run_script("fresh-check.sh", WATCH_PATHS=f"{self.data},{self.tmp / 'unmounted'}")
+
+        self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
+        self.assertIn("scan finished", result.stdout)
+        self.assertIn(f"the scan skipped watch root {self.tmp / 'unmounted'}:", result.stdout)
+        self.assertIn("any candidates previously tracked under that root were removed", result.stdout)
+        self.assertNotIn("run it yourself", result.stdout)
+
+    # Appended to a test's sitecustomize: the scan fails after its candidate sync.
+    FAIL_AFTER_SYNC = (
+        "from unraid_cache_cleaner.service import CleanerService as _CS\n"
+        "def _fail(self, report):\n"
+        "    raise OSError('simulated failure after the sync')\n"
+        "_CS.log_report = _fail\n"
+    )
+
+    def test_fresh_check_reports_a_skipped_root_when_the_scan_then_fails(self) -> None:
+        hook = self.tmp / "hook"
+        hook.mkdir()
+        (hook / "sitecustomize.py").write_text(self.FAIL_AFTER_SYNC)
+
+        result = self.run_script(
+            "fresh-check.sh", WATCH_PATHS=f"{self.data},{self.tmp / 'unmounted'}",
+            PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}",
+        )
+
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn(f"the scan skipped watch root {self.tmp / 'unmounted'}:", result.stdout)
+        self.assertIn("any candidates previously tracked under that root were removed", result.stdout)
+        self.assertIn("ERROR: the scan failed", result.stdout)
+        self.assertIn("run it yourself", result.stdout)
+
     def test_fresh_check_treats_a_configuration_the_scan_cannot_start_with_as_a_scan_failure(self) -> None:
         blocker = self.tmp / "not-a-dir"
         blocker.write_text("x")
@@ -1617,15 +1650,174 @@ class DiagnosticScriptTests(unittest.TestCase):
         self.assertIn("run it yourself", result.stdout)
         self.assertFalse(self.state.exists())
 
+    def test_fresh_check_names_a_skipped_root_before_a_root_lookup_error(self) -> None:
+        # Whether a permission error surfaces from Path.exists() depends on the Python
+        # version, so the lookup error is injected for one root.
+        hook = self.tmp / "hook"
+        hook.mkdir()
+        (hook / "sitecustomize.py").write_text(
+            "import pathlib\n"
+            "_exists = pathlib.Path.exists\n"
+            "def exists(self, *args, **kwargs):\n"
+            "    if self.name == 'boom':\n"
+            "        raise PermissionError(13, 'Permission denied', str(self))\n"
+            "    return _exists(self, *args, **kwargs)\n"
+            "pathlib.Path.exists = exists\n"
+        )
+
+        result = self.run_script(
+            # The service orders roots by depth, so the deeper failing root comes second.
+            "fresh-check.sh", WATCH_PATHS=f"{self.tmp / 'unmounted'},{self.tmp / 'deeper' / 'boom'}",
+            PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}",
+        )
+
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn(f"the scan skipped watch root {self.tmp / 'unmounted'}:", result.stdout)
+        self.assertIn("The scan stopped before its candidate sync", result.stdout)
+        self.assertIn("run it yourself", result.stdout)
+
+    def _vanish_hook(self, gone: Path, *, after: bool) -> Path:
+        # Moves the root away after the service's filter accepted it (before the
+        # traversal), or after the scanner traversed it.
+        hook = self.tmp / "hook"
+        hook.mkdir(exist_ok=True)
+        moved = str(gone) + "-moved"
+        if after:
+            body = (
+                "import unraid_cache_cleaner.service as service\n"
+                "_scan = service.scan_filesystem\n"
+                "def scan(roots, *args, **kwargs):\n"
+                "    result = _scan(roots, *args, **kwargs)\n"
+                f"    if {str(gone)!r} in [str(r) for r in roots]:\n"
+                f"        os.rename({str(gone)!r}, {moved!r})\n"
+                "    return result\n"
+                "service.scan_filesystem = scan\n"
+            )
+        else:
+            body = (
+                "from unraid_cache_cleaner.service import CleanerService\n"
+                "_filter = CleanerService._filter_existing_roots\n"
+                "def filt(self, roots):\n"
+                "    kept = _filter(self, roots)\n"
+                f"    if {str(gone)!r} in [str(r) for r in kept]:\n"
+                f"        os.rename({str(gone)!r}, {moved!r})\n"
+                "    return kept\n"
+                "CleanerService._filter_existing_roots = filt\n"
+            )
+        (hook / "sitecustomize.py").write_text("import os\n" + body)
+        return hook
+
+    def test_fresh_check_reports_a_root_that_vanished_before_traversal(self) -> None:
+        gone = self.tmp / "gone-root"
+        gone.mkdir()
+        hook = self._vanish_hook(gone, after=False)
+
+        result = self.run_script(
+            "fresh-check.sh", WATCH_PATHS=f"{self.data},{gone}", PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}"
+        )
+        self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
+        self.assertIn(f"the scan skipped watch root {gone}:", result.stdout)
+        self.assertIn("any candidates previously tracked under that root were removed", result.stdout)
+
+    def test_fresh_check_does_not_blame_a_root_that_vanished_after_traversal(self) -> None:
+        gone = self.tmp / "gone-root"
+        gone.mkdir()
+        hook = self._vanish_hook(gone, after=True)
+
+        result = self.run_script(
+            "fresh-check.sh", WATCH_PATHS=f"{self.data},{gone}", PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}"
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("skipped watch root", result.stdout)
+
+    def test_fresh_check_reports_a_vanished_root_when_the_scan_then_fails(self) -> None:
+        gone = self.tmp / "gone-root"
+        gone.mkdir()
+        hook = self._vanish_hook(gone, after=False)
+        site = hook / "sitecustomize.py"
+        site.write_text(site.read_text() + self.FAIL_AFTER_SYNC)
+
+        result = self.run_script(
+            "fresh-check.sh", WATCH_PATHS=f"{self.data},{gone}",
+            PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}",
+        )
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn(f"the scan skipped watch root {gone}:", result.stdout)
+        self.assertIn("any candidates previously tracked under that root were removed", result.stdout)
+        self.assertIn("run it yourself", result.stdout)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads unreadable directories")
+    def test_fresh_check_reports_a_root_it_cannot_list(self) -> None:
+        locked = self.tmp / "locked-root"
+        locked.mkdir()
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o755)
+
+        result = self.run_script("fresh-check.sh", WATCH_PATHS=f"{self.data},{locked}")
+
+        self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
+        self.assertIn(f"the scan skipped watch root {locked}:", result.stdout)
+        self.assertIn("cannot be listed", result.stdout)
+        self.assertIn("Check the root's mount and its permissions", result.stdout)
+
+    def test_fresh_check_reports_a_root_skipped_by_archive_discovery(self) -> None:
+        flaky = self.tmp / "flaky-root"
+        flaky.mkdir()
+        hook = self.tmp / "hook"
+        hook.mkdir()
+        # The root is away only while archive discovery traverses it.
+        (hook / "sitecustomize.py").write_text(
+            "import os\n"
+            "import unraid_cache_cleaner.extractor as extractor\n"
+            "_scan = extractor.scan_filesystem\n"
+            "def scan(roots, *args, **kwargs):\n"
+            f"    os.rename({str(flaky)!r}, {str(flaky) + '-away'!r})\n"
+            "    try:\n"
+            "        return _scan(roots, *args, **kwargs)\n"
+            "    finally:\n"
+            f"        os.rename({str(flaky) + '-away'!r}, {str(flaky)!r})\n"
+            "extractor.scan_filesystem = scan\n"
+        )
+
+        result = self.run_script(
+            "fresh-check.sh", WATCH_PATHS=f"{self.data},{flaky}", EXTRACT_ENABLED="true", EXTRACT_TOOL="true",
+            PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}",
+        )
+
+        self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
+        self.assertIn(f"archive discovery skipped watch root {flaky}:", result.stdout)
+        self.assertNotIn("the scan skipped watch root", result.stdout)
+        self.assertNotIn("candidate sync completed", result.stdout)
+
     def test_fresh_check_survives_an_ascii_output_stream(self) -> None:
         accented = self.data / "Am\u00e9lie"
         accented.mkdir()
 
-        result = self.run_script("fresh-check.sh", WATCH_PATHS=str(accented), PYTHONIOENCODING="ascii")
+        result = self.run_script(
+            "fresh-check.sh", WATCH_PATHS=f"{accented},{self.tmp / 'unmounted'}", PYTHONIOENCODING="ascii"
+        )
 
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
         self.assertIn("Am\\xe9lie", result.stdout)
+        self.assertIn(f"the scan skipped watch root {self.tmp / 'unmounted'}:", result.stdout)
         self.assertNotIn("Traceback", result.stderr)
+
+    def test_fresh_check_names_the_only_watch_root_when_it_is_not_mounted(self) -> None:
+        now = time.time()
+        StateStore(self.state)._connection.close()
+        kept = self.tmp / "unmounted" / "old.mkv"
+        self.seed_candidate(kept, size=1, mtime=now, first_seen=now)
+
+        result = self.run_script("fresh-check.sh", WATCH_PATHS=str(self.tmp / "unmounted"))
+
+        self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
+        self.assertIn(f"the scan skipped watch root {self.tmp / 'unmounted'}:", result.stdout)
+        self.assertIn("no candidates were changed", result.stdout)
+        self.assertNotIn("run it yourself", result.stdout)
+        conn = sqlite3.connect(self.state)
+        paths = [row[0] for row in conn.execute("SELECT path FROM candidates")]
+        conn.close()
+        self.assertEqual(paths, [str(kept)])
 
     def test_fresh_check_groups_files_by_top_level_folder(self) -> None:
         for name in ("a.mkv", "b.mkv", "show/e1.mkv"):
@@ -1776,14 +1968,15 @@ class DiagnosticScriptTests(unittest.TestCase):
         os.utime(orphan, (1, 1))
 
         result = self.run_script(
-            "fresh-check.sh", WATCH_PATHS=str(self.data),
+            "fresh-check.sh", WATCH_PATHS=f"{self.data},{self.tmp / 'unmounted-zq'}",
             ORPHAN_GRACE_SECONDS="0", MIN_FILE_AGE_SECONDS="0", FRESH_CHECK_LIST="1", SHOW_PATHS="",
         )
 
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
         self.assertIn("would delete: 1 files", result.stdout)
         self.assertIn("every would-delete file (FRESH_CHECK_LIST=1)", result.stdout)
-        for name in ("plainfolder-zq", "plainfile-zq", str(self.data)):
+        self.assertIn("the scan skipped watch root <path not shown; SHOW_PATHS=1 shows it>", result.stdout)
+        for name in ("plainfolder-zq", "plainfile-zq", "unmounted-zq", str(self.data)):
             self.assertNotIn(name, result.stdout + result.stderr)
 
     def test_fresh_check_forces_dry_run_on_its_scan(self) -> None:
@@ -1863,25 +2056,28 @@ class DiagnosticScriptTests(unittest.TestCase):
                 self.assertIn("candidates", tables)
 
     def test_fresh_check_names_no_package_file_when_the_package_does_not_match(self) -> None:
-        cases = {
+        cases = (
             # The installed package lacks a name the scan imports; the error's text names
             # the module's file.
-            "ImportError": "import unraid_cache_cleaner.state as state\ndel state.StateExtractionLedger\n",
+            ("ImportError", "import unraid_cache_cleaner.state as state\ndel state.StateExtractionLedger\n"),
             # An older Config without the method the scan disables and restores.
-            "AttributeError": "from unraid_cache_cleaner.config import Config\ndel Config.ensure_directories\n",
+            ("AttributeError", "from unraid_cache_cleaner.config import Config\ndel Config.ensure_directories\n"),
+            # A service without the root filter the skipped-root recording wraps.
+            ("AttributeError", "from unraid_cache_cleaner.service import CleanerService\n"
+                               "del CleanerService._filter_existing_roots\n"),
             # A scan module that does not even compile.
-            "SyntaxError": (
+            ("SyntaxError", (
                 "import sys\n"
                 "class _Broken:\n"
                 "    def find_spec(self, name, path=None, target=None):\n"
                 "        if name == 'unraid_cache_cleaner.extractor':\n"
                 "            raise SyntaxError('invalid syntax', ('/pkg-zq/extractor.py', 1, 1, 'x'))\n"
                 "sys.meta_path.insert(0, _Broken())\n"
-            ),
-        }
-        for kind, body in cases.items():
-            with self.subTest(kind=kind):
-                hook = self.tmp / f"hook-{kind}"
+            )),
+        )
+        for index, (kind, body) in enumerate(cases):
+            with self.subTest(case=index, kind=kind):
+                hook = self.tmp / f"hook-{index}"
                 hook.mkdir()
                 (hook / "sitecustomize.py").write_text(body)
 

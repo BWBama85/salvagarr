@@ -93,7 +93,9 @@ echo "== running a fresh scan (dry-run forced) =="
 # builds it and summarizes the RunReport that scan returns, so the summary can
 # never come from an older or another process's last-run.json. The scan's log
 # output and exception text are not shown: they can carry the configured
-# qBittorrent URL (credentials included) or a server response.
+# qBittorrent URL (credentials included) or a server response. A watch root the
+# scan skipped as not mounted (recorded from the service's own root filter, not
+# from log text) is reported and fails the check (exit 4).
 # The host's FRESH_CHECK_LIST and SHOW_PATHS reach it as its two arguments, not
 # through docker exec's environment options.
 docker exec -i "${cid}" python3 -I - "${FRESH_CHECK_LIST:-}" "${SHOW_PATHS:-}" <<'PY'
@@ -111,12 +113,19 @@ logging.disable(logging.CRITICAL)
 try:
     from unraid_cache_cleaner.cli import configure_logging
     from unraid_cache_cleaner.config import Config
+    from unraid_cache_cleaner import extractor as extractor_module
+    from unraid_cache_cleaner import service as service_module
     from unraid_cache_cleaner.extractor import Extractor
     from unraid_cache_cleaner.models import CandidateRecord
     from unraid_cache_cleaner.qbittorrent import QbittorrentClient
     from unraid_cache_cleaner.service import CleanerService
     from unraid_cache_cleaner.state import StateExtractionLedger, StateStore
     create_directories = Config.ensure_directories
+    # The service functions the skipped-root recording below wraps.
+    _filter = CleanerService._filter_existing_roots
+    _sync = StateStore.sync_candidates
+    _scan = service_module.scan_filesystem
+    _extract_scan = extractor_module.scan_filesystem
 except Exception as exc:
     # Any failure here means the package does not match. Only the class is shown:
     # the message can name the package's files.
@@ -152,6 +161,42 @@ def path_ok(value):
     except UnicodeError:
         return False
     return True
+
+# Record, as data, the watch roots this very scan drops as not mounted: wrap the
+# service's own filter so the roots it is given and the roots it keeps are compared.
+skipped = []
+kept_any = False
+filter_done = False
+
+
+def _recording_filter(self, roots):
+    # One root at a time through the service's own filter (it judges each root on
+    # its own), so a root skipped before a later lookup error is still recorded.
+    global kept_any, filter_done
+    kept = []
+    for root in roots:
+        result = _filter(self, (root,))
+        if result:
+            kept.extend(result)
+        else:
+            skipped.append(root)
+    kept_any = bool(kept)
+    filter_done = True
+    return tuple(kept)
+
+
+CleanerService._filter_existing_roots = _recording_filter
+synced = False
+
+
+def _recording_sync(self, *args, **kwargs):
+    global synced
+    result = _sync(self, *args, **kwargs)
+    synced = True  # the candidate sync committed
+    return result
+
+
+StateStore.sync_candidates = _recording_sync
 
 # The preview does not write the last-run report: its summary comes from the
 # RunReport the scan returns. (It opens the state database exactly as the service
@@ -220,6 +265,48 @@ def _recording_eligible(self, now, *, orphan_grace_seconds, min_file_age_seconds
 
 StateStore.get_eligible_candidates = _recording_eligible
 
+# A root can also vanish after the filter accepted it. The scanner records each
+# root it skips (missing, not a directory, or unlistable) at the moment it skips it.
+
+
+def _recording_scan(watch_roots, *args, **kwargs):
+    kwargs["skipped_roots"] = skipped
+    return _scan(watch_roots, *args, **kwargs)
+
+
+service_module.scan_filesystem = _recording_scan
+
+# Archive discovery (EXTRACT_ENABLED) runs its own traversal first; a root it skips
+# is recorded apart, since its skip affects extraction, not the candidate sync.
+extract_skipped = []
+
+
+def _recording_extract_scan(watch_roots, *args, **kwargs):
+    kwargs["skipped_roots"] = extract_skipped
+    return _extract_scan(watch_roots, *args, **kwargs)
+
+
+extractor_module.scan_filesystem = _recording_extract_scan
+
+def report_skipped():
+    for root in extract_skipped:
+        print(f"WARNING: archive discovery skipped watch root {show(root)}: it is missing, not a directory,")
+        print("         or cannot be listed; its archives were not considered this scan.")
+    if not skipped:
+        print("Check the root's mount and its permissions, then run fresh-check.sh again.")
+        return
+    for root in skipped:
+        print(f"WARNING: the scan skipped watch root {show(root)}: it is missing, not a directory, or")
+        print("         cannot be listed in this container.")
+    if synced:
+        print("This scan's candidate sync completed, so, as in every service cycle that skips a root,")
+        print("any candidates previously tracked under that root were removed from tracking.")
+    elif filter_done and not kept_any:
+        print("With no watch root available the service scans nothing, so no candidates were changed.")
+    else:
+        print("The scan stopped before its candidate sync, so no candidates were changed.")
+    print("Check the root's mount and its permissions, then run fresh-check.sh again.")
+
 try:
     # Loaded as the scan command loads it, so a configuration that stops the scan
     # command is a scan failure here too; its directories are created only once the
@@ -265,6 +352,10 @@ try:
     extractor = Extractor(config, ledger=StateExtractionLedger(state_store))
     report = CleanerService(config, client, state_store, extractor=extractor).run_once()
 except Exception as exc:
+    if skipped or extract_skipped:
+        report_skipped()
+        if skipped and filter_done and not kept_any:
+            sys.exit(4)  # the service refuses to scan when no watch root is mounted
     status = getattr(exc, "status_code", None)
     print(f"ERROR: the scan failed ({type(exc).__name__}{f', HTTP {status}' if status else ''}).")
     sys.exit(3)
@@ -342,6 +433,10 @@ for a in dels[:10]:
     print(f"  {st.st_nlink:3d} links  {st.st_size:>14} bytes  {show(a.path)}")
 if failed:
     print(f"ERROR: {failed} sample file(s) could not be inspected.")
+if skipped or extract_skipped:
+    print()
+    report_skipped()
+    sys.exit(4)
 if failed or outside or invalid or total is None:
     sys.exit(1)
 PY
