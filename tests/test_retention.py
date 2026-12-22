@@ -397,6 +397,31 @@ class RetentionPassTests(unittest.TestCase):
                     )
                     self.assertEqual((outcomes, client.removed), ({"a": "refused", "b": "refused"}, []))
 
+    def _assert_nothing_removed_beside(self, path: Path) -> None:
+        """A torrent whose data cannot be told keeps every other one from being removed."""
+
+        client = FakeClient()
+        outcomes, _actions, errors, _logs = self._run(client, _torrent("done"), _torrent("other", content_path=path))
+        self.assertEqual((outcomes, client.removed, len(errors)), ({}, [], 1))
+        self.assertIn("Retention pass failed", errors[0])
+
+    def test_a_link_loop_in_any_content_path_removes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            os.symlink("loop", Path(tempdir, "loop"))
+            self._assert_nothing_removed_beside(Path(tempdir, "loop", "show"))
+
+    @unittest.skipIf(os.geteuid() == 0, "root can look into every folder")
+    def test_a_folder_the_cleaner_may_not_enter_removes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            private = Path(tempdir, "private")
+            private.mkdir()
+            os.symlink("/data", private / "link")
+            private.chmod(0)
+            try:
+                self._assert_nothing_removed_beside(private / "link" / "done")
+            finally:
+                private.chmod(0o700)
+
     def test_not_yet_makes_no_action_and_one_line_sums_up_the_pass(self) -> None:
         client = FakeClient()
         early = _torrent("early", seeding_time=6 * DAY + 2 * BUFFER - 1)  # past the default buffer

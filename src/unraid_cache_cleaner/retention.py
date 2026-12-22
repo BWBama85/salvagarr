@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import logging
 import math
-import os
 import re
 import urllib.error
 from collections import Counter
@@ -198,6 +197,19 @@ _SETTLED_STATES = frozenset({"uploading", "stalledUP", "queuedUP", "forcedUP", "
 _SESSION_REFUSED = (401, 403)
 
 
+def _follow_links(path: Path) -> Path:
+    """``path`` with its symbolic links resolved, as far as it exists here.
+
+    Raises when a part that does exist cannot be followed (no permission, a loop): which data it leads
+    to is then unknown, so no torrent may be removed.
+    """
+
+    try:
+        return path.resolve(strict=True)
+    except FileNotFoundError:  # nothing downloaded yet, or a mount that only qBittorrent has
+        return path.resolve()
+
+
 def _data_sharers(torrents: Sequence[TorrentRecord]) -> list[Optional[TorrentRecord]]:
     """For each torrent, another one whose content path equals, contains or sits inside its own.
 
@@ -206,9 +218,7 @@ def _data_sharers(torrents: Sequence[TorrentRecord]) -> list[Optional[TorrentRec
     links resolved; links *inside* a torrent's folder are not followed.
     """
 
-    places = [
-        {normalize_path(torrent.content_path), Path(os.path.realpath(torrent.content_path))} for torrent in torrents
-    ]
+    places = [{normalize_path(torrent.content_path), _follow_links(torrent.content_path)} for torrent in torrents]
     at: dict[Path, list[TorrentRecord]] = {}
     inside: dict[Path, list[TorrentRecord]] = {}
     for torrent, own in zip(torrents, places):
