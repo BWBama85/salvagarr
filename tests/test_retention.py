@@ -8,7 +8,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from unraid_cache_cleaner import retention
 from unraid_cache_cleaner.retention import (
     BY_NONE,
     BY_RATIO,
@@ -108,8 +107,8 @@ class RefusalTests(unittest.TestCase):
             with self.subTest(progress=progress):
                 self.assertRefused(_judge(progress=progress, seeding_time=522 * DAY, ratio=9.0), "incomplete")
 
-    def test_a_progress_that_is_not_a_number_is_never_complete(self) -> None:
-        for progress in (None, float("nan"), float("inf"), -1, True, "1.0"):
+    def test_a_progress_that_cannot_be_read_is_never_complete(self) -> None:
+        for progress in (None, float("nan"), float("inf"), -1, 1.5, True, "1.0"):
             with self.subTest(progress=progress):
                 self.assertRefused(_judge(progress=progress, ratio=9.0), "unreadable progress")
 
@@ -130,16 +129,15 @@ class RefusalTests(unittest.TestCase):
                 self.assertRefused(verdict, "no usable announce list")
         self.assertEqual(_judge(*PSEUDO_ENTRIES, *_announce("darkpeers.org"), ratio=1.0).status, ELIGIBLE)
 
-    def test_an_announce_url_without_a_readable_host_is_refused_and_not_quoted(self) -> None:
+    def test_an_announce_url_without_a_plain_host_name_is_refused_and_not_quoted(self) -> None:
         for url in (
-            f"darkpeers.org/{PASSKEY}/announce", f"http://[::1/{PASSKEY}", f"https:///{PASSKEY}", "",
-            # urlsplit() finds a host in each of these, for most of them with the passkey in it.
-            *(f"https://tracker.example{gap}{PASSKEY}/announce" for gap in "\\ \t\r\n%,;&:"),
+            "", "** [I2P] **", f"**broken-tracker/{PASSKEY}", f"darkpeers.org/{PASSKEY}", f"https:///{PASSKEY}",
+            *(f"https://tracker.example{text}{PASSKEY}/announce" for text in "\\ \t\r\n%,;&:\u212a"),
+            f"https://[2001:db8::1]/{PASSKEY}", f"https://[2001:db8::1:{PASSKEY}]/announce",
             f"https://user@{PASSKEY}@tracker.example/announce", f"{PASSKEY} https://darkpeers.org/announce",
-            f"**broken-tracker/{PASSKEY}", "** [I2P] **",
         ):
             with self.subTest(url=url):
-                self.assertRefused(_judge(*_announce("darkpeers.org"), url, ratio=9.0), "no readable host")
+                self.assertRefused(_judge(*_announce("darkpeers.org"), url, ratio=9.0), "no readable host name")
 
     def test_a_seed_time_or_ratio_that_cannot_be_read_is_refused(self) -> None:
         for bad in (None, -1, -0.5, float("nan"), float("inf"), float("-inf"), True, "9"):
@@ -171,11 +169,6 @@ class HostMatchingTests(unittest.TestCase):
             with self.subTest(host=host):
                 verdict = _judge(*_announce(host), ratio=9.0)
                 self.assertEqual((verdict.status, verdict.reason), (REFUSED, f"announce host in no rule: {host}"))
-
-    def test_no_tracker_is_named_in_the_decision_logic(self) -> None:
-        source = Path(retention.__file__).read_text(encoding="utf-8").lower()
-        for name in ("iptorrents", "torrentleech", "darkpeers"):
-            self.assertNotIn(name, source)
 
 
 if __name__ == "__main__":

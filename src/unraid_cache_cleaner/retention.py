@@ -27,12 +27,9 @@ BY_NONE = "none"
 
 #: The peer sources qBittorrent lists beside the trackers. Any other entry is a tracker.
 _PSEUDO_ENTRIES = frozenset({"** [DHT] **", "** [PeX] **", "** [LSD] **"})
-#: ``scheme://[user@]host[:port]``, then a path, a query or nothing. Matched against the raw text,
-#: because a refusal names the host: ``urlsplit`` drops tabs and newlines and lets a backslash or a
-#: space into the host, and what it then takes for one can hold the passkey.
-_ANNOUNCE_URL = re.compile(
-    r"[a-z][a-z0-9+.-]*://(?:[^\s\\/?#@]*@)?(\[[0-9a-f:.]+\]|[\w.-]+)(?::[0-9]*)?(?=[/?#]|\Z)", re.IGNORECASE
-)
+#: ``scheme://[user@]host[:port]``, where the host is a plain name, as in every tracker's rule. Any
+#: other text there is unreadable, so that what a refusal names is a host name and nothing else.
+_ANNOUNCE_URL = re.compile(r"(?ai)[a-z][a-z0-9+.-]*://(?:[^\s\\/?#@]*@)?([a-z0-9._-]+)(?::[0-9]*)?(?=[/?#]|\Z)")
 
 
 @dataclass(frozen=True)
@@ -72,7 +69,7 @@ def _readable(value: object) -> bool:
 
 
 def _announce_host(url: str) -> Optional[str]:
-    """The lower-cased host of an announce URL, or ``None`` when it has none that can be read."""
+    """The lower-cased host name in an announce URL, or ``None`` when it has none that can be read."""
 
     match = _ANNOUNCE_URL.match(url)
     return match.group(1).lower() if match else None
@@ -97,7 +94,7 @@ def judge(
     def refuse(reason: str, rule: Optional[str] = None) -> RetentionVerdict:
         return RetentionVerdict(REFUSED, rule, seeding_time, ratio, reason=reason)
 
-    if not _readable(progress):
+    if not _readable(progress) or progress > 1.0:
         return refuse(f"unreadable progress ({progress!r})")
     if progress < 1.0:
         return refuse(f"incomplete (progress {progress})")
@@ -106,7 +103,7 @@ def judge(
     if not hosts:
         return refuse("no usable announce list")
     if None in hosts:
-        return refuse("an announce URL has no readable host")
+        return refuse("an announce URL has no readable host name")
     owed = [rule for rule in rules if hosts & rule.hosts]
     unknown = hosts.difference(*(rule.hosts for rule in owed))
     if unknown:
