@@ -1,13 +1,20 @@
-"""Seeding-retention tests: the per-torrent verdict (#160)."""
+"""Seeding-retention tests: the per-torrent verdict (#160) and the pass over a cycle's torrents (#163)."""
 
 from __future__ import annotations
 
+import dataclasses
+import os
 import sys
+import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from unraid_cache_cleaner.config import Config
+from unraid_cache_cleaner.models import ActionRecord, TorrentRecord
+from unraid_cache_cleaner.qbittorrent import QbittorrentClient, QbittorrentClientError
 from unraid_cache_cleaner.retention import (
     BY_NONE,
     BY_RATIO,
@@ -15,6 +22,7 @@ from unraid_cache_cleaner.retention import (
     ELIGIBLE,
     NOT_YET,
     REFUSED,
+    RetentionPass,
     RetentionRule,
     RetentionVerdict,
     judge,
@@ -174,6 +182,246 @@ class HostMatchingTests(unittest.TestCase):
             with self.subTest(host=host):
                 verdict = _judge(*_announce(host), ratio=9.0)
                 self.assertEqual((verdict.status, verdict.reason), (REFUSED, f"announce host in no rule: {host}"))
+
+
+CONFIG = Config(
+    "http://qbt:8080", "u", "p", 15, True, (Path("/data"),), 300, 0, 0, False, True, True, (),
+    Path("/config/s.sqlite3"), Path("/config/r.json"), "INFO", retention_enabled=True, retention_rules=RULES,
+)
+
+
+class _BrokenOpener:
+    def __init__(self, failure: Exception) -> None:
+        self._failure = failure
+
+    def open(self, request: object, timeout: float) -> None:
+        raise self._failure
+
+
+def _client_error(failure: Exception) -> QbittorrentClientError:
+    """What the real client raises when its request ends in ``failure``."""
+
+    client = QbittorrentClient("http://qbt:8080", "u", "p")
+    client._opener = _BrokenOpener(failure)  # type: ignore[assignment]
+    try:
+        client.login()
+    except QbittorrentClientError as exc:
+        return exc
+    raise AssertionError("the client raised nothing")
+
+
+NO_REPLY = _client_error(TimeoutError("timed out"))
+NOT_SENT = _client_error(urllib.error.URLError("refused"))
+
+
+def _http_error(status: int) -> QbittorrentClientError:
+    return QbittorrentClientError(f"HTTP {status} from qBittorrent", status_code=status)
+
+
+def _torrent(name: str, **facts: object) -> TorrentRecord:
+    """A finished torrent that has met its obligation by seed time, except for ``facts``."""
+
+    given: dict[str, object] = dict(
+        torrent_hash=f"id-{name}", name=name, state="stalledUP", save_path=Path("/data"),
+        content_path=Path("/data") / name, progress=1.0, ratio=0.5, seeding_time=99 * DAY, size=1234, total_size=1234,
+    )
+    given.update(facts)
+    return TorrentRecord(**given)  # type: ignore[arg-type]
+
+
+class FakeClient:
+    """Answers tracker lists (Darkpeers' unless told otherwise) and removals, and records whose they were."""
+
+    def __init__(self, trackers: object = None, removals: object = None) -> None:
+        self._trackers, self._removals = dict(trackers or {}), dict(removals or {})  # type: ignore[call-overload]
+        self.asked: list[str] = []
+        self.removed: list[str] = []
+
+    def fetch_trackers(self, torrent_hash: str) -> tuple[str, ...]:
+        name = torrent_hash.partition("id-")[2]  # nothing, for a name passed as the hash
+        self.asked.append(name)
+        answer = self._trackers.get(name, PSEUDO_ENTRIES + _announce("darkpeers.org"))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def remove_torrent(self, torrent_hash: str) -> None:
+        name = torrent_hash.partition("id-")[2]
+        self.removed.append(name)
+        if name in self._removals:
+            raise self._removals[name]
+
+
+class RetentionPassTests(unittest.TestCase):
+    def _run(self, client: FakeClient, *torrents: TorrentRecord, **config: object):
+        """The pass's outcomes as ``{torrent name: status}``, with its actions, errors and log lines."""
+
+        retention = RetentionPass(client, dataclasses.replace(CONFIG, **config))  # type: ignore[arg-type]
+        with self.assertLogs("unraid_cache_cleaner.retention", "INFO") as logs:
+            actions, errors = retention.run(torrents)
+        self.assertTrue(all(action.action == "retention-remove" for action in actions))
+        self.assertNotIn(PASSKEY, repr((actions, errors, logs.output)))
+        outcomes = {action.message.split(":")[0]: action.status for action in actions}
+        self.assertEqual(len(outcomes), len(actions))  # one outcome per torrent
+        return outcomes, actions, errors, logs.output
+
+    def test_disabled_makes_no_call_and_no_action(self) -> None:
+        client = FakeClient()
+        config = dataclasses.replace(CONFIG, retention_enabled=False)
+        self.assertEqual(RetentionPass(client, config).run([_torrent("done")]), ([], []))  # type: ignore[arg-type]
+        self.assertEqual((client.asked, client.removed), ([], []))
+
+    def test_dry_run_reports_and_never_removes(self) -> None:
+        client = FakeClient()
+        outcomes, _actions, errors, _logs = self._run(client, _torrent("a"), _torrent("b"), dry_run=True)
+        self.assertEqual((outcomes, errors, client.removed), (dict.fromkeys("ab", "would_remove"), [], []))
+
+    def test_a_met_obligation_is_removed_and_explained(self) -> None:
+        client = FakeClient({"b": _announce("tracker.torrentleech.org")})
+        torrents = _torrent("a"), _torrent("b", seeding_time=3600, ratio=1.0)
+        _outcomes, actions, errors, _logs = self._run(client, *torrents)
+        self.assertEqual((client.removed, errors), (["a", "b"], []))
+        self.assertEqual(actions, [
+            ActionRecord(Path("/data/a"), "retention-remove", "removed", 1234,
+                         "a: Darkpeers: seed time met (seeding_time=8553600, ratio=0.5)"),
+            ActionRecord(Path("/data/b"), "retention-remove", "removed", 1234,
+                         "b: TorrentLeech: ratio met (seeding_time=3600, ratio=1.0)"),
+        ])
+
+    def test_what_cannot_be_judged_is_refused_and_logged_with_its_reason(self) -> None:
+        client = FakeClient({"unknown": _announce("tracker.example"), "none": PSEUDO_ENTRIES})
+        reasons = {
+            "stalled": "incomplete (progress 0.0)", "unknown": "announce host in no rule: tracker.example",
+            "none": "no usable announce list", "relative": "no usable content path",
+            "partial": "selected size 1234 is not the total size 5678",
+            "unsized": "selected size None is not the total size None", "ratio": "unreadable ratio (None)",
+        }
+        outcomes, actions, errors, logs = self._run(
+            client,
+            _torrent("stalled", progress=0.0, seeding_time=522 * DAY, ratio=9.0, state="stalledDL"),
+            _torrent("unknown"), _torrent("none"), _torrent("relative", content_path=Path("relative")),
+            _torrent("partial", total_size=5678), _torrent("unsized", size=None, total_size=None),
+            _torrent("ratio", ratio=None),
+        )
+        self.assertEqual((outcomes, client.removed, errors), (dict.fromkeys(reasons, "refused"), [], []))
+        for (name, reason), action, line in zip(reasons.items(), actions, logs):
+            with self.subTest(name=name):
+                self.assertIn(reason, action.message)
+                self.assertTrue(line.startswith("WARNING:") and name in line and reason in line, line)
+        # An incomplete torrent, or one refused by its size or its path, costs no call.
+        self.assertEqual(client.asked, ["unknown", "none", "ratio"])
+
+    def test_only_a_finished_torrent_at_rest_is_removed(self) -> None:
+        for state in ("uploading", "stalledUP", "queuedUP", "forcedUP", "pausedUP", "stoppedUP"):
+            with self.subTest(state=state):
+                client = FakeClient()
+                self._run(client, _torrent("one", state=state))
+                self.assertEqual(client.removed, ["one"])
+        # A check reports its own progress, so 0.4 here does not mean an incomplete torrent.
+        for state, progress in (("checkingUP", 0.4), ("checkingUP", 1.0), ("checkingResumeData", 0.0), ("moving", 1.0),
+                                ("missingFiles", 1.0), ("error", 1.0), ("unknown", 1.0)):
+            with self.subTest(state=state, progress=progress):
+                client = FakeClient()
+                outcomes, actions, _errors, _logs = self._run(client, _torrent("one", state=state, progress=progress))
+                self.assertEqual((outcomes, client.asked, client.removed), ({"one": "refused"}, [], []))
+                self.assertIn(f"one: state {state!r} is not", actions[0].message)
+
+    def test_an_http_error_on_one_tracker_list_refuses_that_torrent_only(self) -> None:
+        client = FakeClient({"gone": _http_error(404), "broken": _http_error(500)})
+        outcomes, actions, errors, _logs = self._run(client, _torrent("gone"), _torrent("broken"), _torrent("done"))
+        self.assertEqual(outcomes, {"gone": "refused", "broken": "refused", "done": "removed"})
+        self.assertEqual((client.removed, errors), (["done"], []))
+        self.assertEqual(
+            actions[0].message,
+            "gone: tracker list unavailable: HTTP 404 from qBittorrent (seeding_time=8553600, ratio=0.5)",
+        )
+
+    def test_no_reply_or_a_refused_session_while_judging_removes_nothing(self) -> None:
+        for error in (NO_REPLY, _http_error(401), _http_error(403)):
+            with self.subTest(error=str(error)):
+                client = FakeClient({"lost": error})
+                torrents = _torrent("met"), _torrent("lost"), _torrent("later")
+                outcomes, _actions, errors, _logs = self._run(client, *torrents)
+                self.assertEqual((outcomes, client.asked, client.removed), ({}, ["met", "lost"], []))
+                self.assertEqual(errors, [f"Retention pass stopped with 3 of 3 torrents left: {error}"])
+
+    def test_no_reply_or_a_refused_session_on_a_removal_stops_the_pass(self) -> None:
+        for error, doubt in ((NO_REPLY, True), (NOT_SENT, False), (_http_error(401), False), (_http_error(403), False)):
+            with self.subTest(error=str(error)):
+                client = FakeClient(removals={"b": error})
+                outcomes, actions, errors, logs = self._run(client, _torrent("a"), _torrent("b"), _torrent("c"))
+                self.assertEqual((outcomes, client.removed), ({"a": "removed", "b": "failed"}, ["a", "b"]))
+                self.assertEqual("may have removed" in actions[1].message, doubt)
+                self.assertEqual(errors, [f"Retention pass stopped with 1 of 3 torrents left: {error}"])
+                self.assertIn(errors[0], logs[-1])
+
+    def test_an_http_error_on_a_removal_is_recorded_and_the_pass_goes_on(self) -> None:
+        for status, doubt in ((404, False), (504, True)):  # a proxy's 504 can follow a removal
+            with self.subTest(status=status):
+                client = FakeClient(removals={"a": _http_error(status)})
+                outcomes, actions, errors, logs = self._run(client, _torrent("a"), _torrent("b"))
+                self.assertEqual((outcomes, errors), ({"a": "failed", "b": "removed"}, []))
+                self.assertTrue(logs[0].startswith("ERROR:"), logs[0])
+                self.assertIn("Darkpeers: seed time met", actions[0].message)
+                self.assertIn(f"HTTP {status}", actions[0].message)
+                self.assertEqual("may have removed" in actions[0].message, doubt)
+
+    def test_shared_data_is_refused_whatever_the_other_torrent_is(self) -> None:
+        for other in ("/data/show", "/data/show/", "/data/x/../show", "/data/show/e01.mkv", "/data", "/"):
+            for facts in ({}, {"progress": 0.4, "state": "downloading"}, {"seeding_time": 0}):
+                with self.subTest(other=other, facts=facts):
+                    client = FakeClient()
+                    outcomes, actions, _errors, _logs = self._run(
+                        client, _torrent("show"), _torrent("twin", content_path=Path(other), **facts)
+                    )
+                    self.assertEqual((outcomes, client.removed), ({"show": "refused", "twin": "refused"}, []))
+                    # By its hash too: the other half of a cross-seed usually has the same name.
+                    self.assertIn("shares data with twin (hash id-twin)", actions[0].message)
+
+    def test_a_neighbour_with_a_longer_name_shares_nothing(self) -> None:
+        client = FakeClient()
+        self._run(client, _torrent("show"), _torrent("show.extras"), _torrent("Show"))
+        self.assertEqual(client.removed, ["show", "show.extras", "Show"])
+
+    def test_a_symbolic_link_neither_hides_shared_data_nor_excuses_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            real, folder = Path(tempdir, "real"), Path(tempdir, "folder")
+            real.mkdir()
+            folder.mkdir()
+            os.symlink(real, folder / "link")
+            for one, other in ((real, folder / "link" / "a.mkv"), (folder, folder / "link" / "a.mkv")):
+                with self.subTest(one=one):
+                    client = FakeClient()
+                    outcomes, _actions, _errors, _logs = self._run(
+                        client, _torrent("a", content_path=one), _torrent("b", content_path=other)
+                    )
+                    self.assertEqual((outcomes, client.removed), ({"a": "refused", "b": "refused"}, []))
+
+    def test_not_yet_makes_no_action_and_one_line_sums_up_the_pass(self) -> None:
+        client = FakeClient()
+        early = _torrent("early", seeding_time=6 * DAY + 2 * BUFFER - 1)  # past the default buffer
+        torrents = early, _torrent("done"), _torrent("stalled", progress=0.0)
+        for dry_run, expected in ((False, "removed=1 would_remove=0"), (True, "removed=0 would_remove=1")):
+            with self.subTest(dry_run=dry_run):
+                outcomes, _actions, _errors, logs = self._run(
+                    client, *torrents, dry_run=dry_run, retention_seed_buffer_seconds=2 * BUFFER
+                )
+                self.assertNotIn("early", outcomes)
+                self.assertEqual(
+                    [line for line in logs if "Retention pass" in line],
+                    ["INFO:unraid_cache_cleaner.retention:Retention pass: eligible=1 "
+                     f"{expected} failed=0 refused=1 not_yet=1 left=0 dry_run={dry_run}"],
+                )
+
+    def test_an_unknown_size_is_recorded_as_a_number(self) -> None:
+        # The audit table and the cleanup page both reject a size that is not one.
+        _outcomes, actions, _errors, _logs = self._run(FakeClient(), _torrent("done", size=None))
+        self.assertEqual(actions[0].size, 0)
+
+    def test_a_removal_is_reported_even_when_the_pass_then_breaks(self) -> None:
+        client = FakeClient(removals={"b": KeyError("unexpected")})
+        outcomes, _actions, errors, _logs = self._run(client, _torrent("a"), _torrent("b"))
+        self.assertEqual((outcomes, errors), ({"a": "removed"}, ["Retention pass failed: KeyError"]))
 
 
 if __name__ == "__main__":
