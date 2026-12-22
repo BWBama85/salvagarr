@@ -297,23 +297,21 @@ class RetentionPassTests(unittest.TestCase):
         client = FakeClient({"unknown": _announce("tracker.example"), "none": PSEUDO_ENTRIES})
         reasons = {
             "stalled": "incomplete (progress 0.0)", "unknown": "announce host in no rule: tracker.example",
-            "none": "no usable announce list", "relative": "no usable content path",
-            "partial": "selected size 1234 is not the total size 5678",
+            "none": "no usable announce list", "partial": "selected size 1234 is not the total size 5678",
             "unsized": "selected size None is not the total size None", "ratio": "unreadable ratio (None)",
         }
         outcomes, actions, errors, logs = self._run(
             client,
             _torrent("stalled", progress=0.0, seeding_time=522 * DAY, ratio=9.0, state="stalledDL"),
-            _torrent("unknown"), _torrent("none"), _torrent("relative", content_path=Path("relative")),
-            _torrent("partial", total_size=5678), _torrent("unsized", size=None, total_size=None),
-            _torrent("ratio", ratio=None),
+            _torrent("unknown"), _torrent("none"), _torrent("partial", total_size=5678),
+            _torrent("unsized", size=None, total_size=None), _torrent("ratio", ratio=None),
         )
         self.assertEqual((outcomes, client.removed, errors), (dict.fromkeys(reasons, "refused"), [], []))
         for (name, reason), action, line in zip(reasons.items(), actions, logs):
             with self.subTest(name=name):
                 self.assertIn(reason, action.message)
                 self.assertTrue(line.startswith("WARNING:") and name in line and reason in line, line)
-        # An incomplete torrent, or one refused by its size or its path, costs no call.
+        # An incomplete torrent, or one refused by its size, costs no call.
         self.assertEqual(client.asked, ["unknown", "none", "ratio"])
 
     def test_only_a_finished_torrent_at_rest_is_removed(self) -> None:
@@ -358,7 +356,8 @@ class RetentionPassTests(unittest.TestCase):
                 self.assertEqual((outcomes, client.removed), ({"a": "removed", "b": "failed"}, ["a", "b"]))
                 self.assertEqual("may have removed" in actions[1].message, doubt)
                 self.assertEqual(errors, [f"Retention pass stopped with 1 of 3 torrents left: {error}"])
-                self.assertIn(errors[0], logs[-1])
+                self.assertEqual(logs[-2], f"ERROR:unraid_cache_cleaner.retention:{errors[0]}")
+                self.assertIn("eligible=3 removed=1 would_remove=0 failed=1 refused=0 not_yet=0 left=1 ", logs[-1])
 
     def test_an_http_error_on_a_removal_is_recorded_and_the_pass_goes_on(self) -> None:
         for status, doubt in ((404, False), (504, True)):  # a proxy's 504 can follow a removal
@@ -383,6 +382,15 @@ class RetentionPassTests(unittest.TestCase):
                     # By its hash too: the other half of a cross-seed usually has the same name.
                     self.assertIn("shares data with twin (hash id-twin)", actions[0].message)
 
+    def test_two_torrents_of_one_name_and_path_are_told_apart_by_their_hashes(self) -> None:
+        client = FakeClient()
+        pair = [_torrent("show", torrent_hash=f"id-{n}") for n in (1, 2)]
+        with self.assertLogs("unraid_cache_cleaner.retention", "WARNING"):
+            actions, _errors = RetentionPass(client, CONFIG).run(pair)  # type: ignore[arg-type]
+        self.assertEqual(([action.status for action in actions], client.removed), (["refused"] * 2, []))
+        self.assertIn("shares data with show (hash id-2)", actions[0].message)
+        self.assertIn("shares data with show (hash id-1)", actions[1].message)
+
     def test_a_neighbour_with_a_longer_name_shares_nothing(self) -> None:
         client = FakeClient()
         self._run(client, _torrent("show"), _torrent("show.extras"), _torrent("Show"))
@@ -390,30 +398,55 @@ class RetentionPassTests(unittest.TestCase):
 
     def test_a_symbolic_link_neither_hides_shared_data_nor_excuses_it(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:
-            real, folder = Path(tempdir, "real"), Path(tempdir, "folder")
-            real.mkdir()
+            real, folder, alias = Path(tempdir, "real"), Path(tempdir, "folder"), Path(tempdir, "alias")
+            (real / "sub").mkdir(parents=True)
             folder.mkdir()
-            os.symlink(real, folder / "link")
-            for one, other in ((real, folder / "link" / "a.mkv"), (folder, folder / "link" / "a.mkv")):
-                with self.subTest(one=one):
+            os.symlink(real / "sub", folder / "link")
+            os.symlink(folder, alias)
+            for one, other in (
+                (folder / "a.mkv", alias / "a.mkv"),
+                (folder, folder / "link" / "a.mkv"),
+                (folder, alias / "link" / "a.mkv"),  # through the folder, which neither end of the path shows
+                (real / "sub", folder / "link" / "a.mkv"),
+                (real, folder / "link" / "a.mkv"),
+            ):
+                with self.subTest(one=one, other=other):
                     client = FakeClient()
                     outcomes, _actions, _errors, _logs = self._run(
                         client, _torrent("a", content_path=one), _torrent("b", content_path=other)
                     )
                     self.assertEqual((outcomes, client.removed), ({"a": "refused", "b": "refused"}, []))
 
-    def _assert_nothing_removed_beside(self, path: Path) -> None:
-        """A torrent whose data cannot be told keeps every other one from being removed."""
+    def _assert_nothing_removed_beside(self, reason: str, **facts: object) -> None:
+        """A torrent whose data cannot be located keeps every other one from being removed."""
 
         client = FakeClient()
-        outcomes, _actions, errors, _logs = self._run(client, _torrent("done"), _torrent("other", content_path=path))
-        self.assertEqual((outcomes, client.removed, len(errors)), ({}, [], 1))
-        self.assertIn("Retention pass failed", errors[0])
+        outcomes, _actions, errors, _logs = self._run(client, _torrent("done"), _torrent("other", **facts))
+        self.assertEqual((outcomes, client.asked, client.removed, len(errors)), ({}, [], [], 1))
+        self.assertIn("Retention pass stopped with 2 of 2 torrents left: ", errors[0])
+        self.assertIn(reason, errors[0])
+
+    def test_a_content_path_that_was_not_reported_removes_nothing(self) -> None:
+        reason = "no usable content path for other"
+        self._assert_nothing_removed_beside(reason, content_path=Path("relative"))
+        for size in (1234, None):
+            self._assert_nothing_removed_beside(reason, content_path_reported=False, size=size)
+
+    def test_a_torrent_without_metadata_holds_back_only_what_its_name_points_at(self) -> None:
+        # It has no data yet, and qBittorrent reports no path for it: the client's guess is all there is.
+        waiting = dict(state="metaDL", progress=0.0, size=0, total_size=None, content_path_reported=False)
+        client = FakeClient()
+        outcomes, _actions, errors, _logs = self._run(client, _torrent("magnet", **waiting), _torrent("done"))
+        self.assertEqual((outcomes, errors), ({"magnet": "refused", "done": "removed"}, []))
+        client = FakeClient()
+        again = _torrent("magnet", content_path=Path("/data/done"), **waiting)
+        outcomes, _actions, errors, _logs = self._run(client, again, _torrent("done"))
+        self.assertEqual((outcomes, client.removed), ({"magnet": "refused", "done": "refused"}, []))
 
     def test_a_link_loop_in_any_content_path_removes_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:
             os.symlink("loop", Path(tempdir, "loop"))
-            self._assert_nothing_removed_beside(Path(tempdir, "loop", "show"))
+            self._assert_nothing_removed_beside("loop", content_path=Path(tempdir, "loop", "show"))
 
     @unittest.skipIf(os.geteuid() == 0, "root can look into every folder")
     def test_a_folder_the_cleaner_may_not_enter_removes_nothing(self) -> None:
@@ -423,7 +456,7 @@ class RetentionPassTests(unittest.TestCase):
             os.symlink("/data", private / "link")
             private.chmod(0)
             try:
-                self._assert_nothing_removed_beside(private / "link" / "done")
+                self._assert_nothing_removed_beside("Permission denied", content_path=private / "link" / "done")
             finally:
                 private.chmod(0o700)
 
@@ -448,10 +481,18 @@ class RetentionPassTests(unittest.TestCase):
         _outcomes, actions, _errors, _logs = self._run(FakeClient(), _torrent("done", size=None))
         self.assertEqual(actions[0].size, 0)
 
-    def test_a_removal_is_reported_even_when_the_pass_then_breaks(self) -> None:
+    def test_a_removal_that_ends_in_a_bug_is_on_record_and_the_last_one(self) -> None:
         client = FakeClient(removals={"b": KeyError("unexpected")})
+        outcomes, actions, errors, _logs = self._run(client, _torrent("a"), _torrent("b"), _torrent("c"))
+        self.assertEqual((outcomes, client.removed), ({"a": "removed", "b": "failed"}, ["a", "b"]))
+        self.assertTrue(actions[1].message.endswith(": KeyError; qBittorrent may have removed it"))
+        self.assertEqual(errors, ["Retention pass stopped with 1 of 3 torrents left: KeyError"])
+
+    def test_a_bug_while_judging_removes_nothing(self) -> None:
+        client = FakeClient({"b": KeyError("unexpected")})
         outcomes, _actions, errors, _logs = self._run(client, _torrent("a"), _torrent("b"))
-        self.assertEqual((outcomes, errors), ({"a": "removed"}, ["Retention pass failed: KeyError"]))
+        self.assertEqual((outcomes, client.removed), ({}, []))
+        self.assertEqual(errors, ["Retention pass stopped with 2 of 2 torrents left: KeyError"])
 
 
 if __name__ == "__main__":

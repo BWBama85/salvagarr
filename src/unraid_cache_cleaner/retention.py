@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Optional, Sequence
 
 from .models import ActionRecord, TorrentRecord
-from .planner import normalize_path
 from .qbittorrent import QbittorrentClient, QbittorrentClientError
 
 if TYPE_CHECKING:  # config.py imports the rule parser from here
@@ -200,8 +199,7 @@ _SESSION_REFUSED = (401, 403)
 def _follow_links(path: Path) -> Path:
     """``path`` with its symbolic links resolved, as far as it exists here.
 
-    Raises when a part that does exist cannot be followed (no permission, a loop): which data it leads
-    to is then unknown, so no torrent may be removed.
+    Raises when a part that does exist cannot be followed (no permission, a loop).
     """
 
     try:
@@ -210,58 +208,75 @@ def _follow_links(path: Path) -> Path:
         return path.resolve()
 
 
+def _locate(torrent: TorrentRecord) -> tuple[Path, set[Path]]:
+    """Where the torrent's data is, and every folder that leads there, all with symbolic links resolved.
+
+    Raises when that cannot be told. Any other torrent could then share the data, so none may be removed.
+    """
+
+    # Until its metadata arrives a torrent has no path to report and no data, so a guess will do for it.
+    known = torrent.content_path_reported or torrent.size == 0
+    if not known or not torrent.content_path.is_absolute():
+        raise RuntimeError(f"qBittorrent reports no usable content path for {torrent.name}")
+    data = _follow_links(torrent.content_path)
+    return data, {*data.parents, *(_follow_links(folder) for folder in torrent.content_path.parents)}
+
+
 def _data_sharers(torrents: Sequence[TorrentRecord]) -> list[Optional[TorrentRecord]]:
     """For each torrent, another one whose content path equals, contains or sits inside its own.
 
     qBittorrent deletes a removed torrent's files even while another torrent still seeds them, as when
-    one download is cross-seeded to a second tracker. Paths are compared as reported and with symbolic
-    links resolved; links *inside* a torrent's folder are not followed.
+    one download is cross-seeded to a second tracker. Links *inside* a torrent's folder are not followed.
     """
 
-    places = [{normalize_path(torrent.content_path), _follow_links(torrent.content_path)} for torrent in torrents]
+    located = [_locate(torrent) for torrent in torrents]
     at: dict[Path, list[TorrentRecord]] = {}
-    inside: dict[Path, list[TorrentRecord]] = {}
-    for torrent, own in zip(torrents, places):
-        for place in own:
-            at.setdefault(place, []).append(torrent)
-            for parent in place.parents:
-                inside.setdefault(parent, []).append(torrent)
+    below: dict[Path, list[TorrentRecord]] = {}
+    for torrent, (data, folders) in zip(torrents, located):
+        at.setdefault(data, []).append(torrent)
+        for folder in folders:
+            below.setdefault(folder, []).append(torrent)
 
-    def sharer(torrent: TorrentRecord, own: set[Path]) -> Optional[TorrentRecord]:
-        for place in own:
-            around = (at.get(parent, ()) for parent in place.parents)
-            for other in chain(at[place], inside.get(place, ()), *around):
-                if other is not torrent:
-                    return other
-        return None
+    def sharer(torrent: TorrentRecord, data: Path, folders: set[Path]) -> Optional[TorrentRecord]:
+        near = chain(at[data], below.get(data, ()), *(at.get(folder, ()) for folder in folders))
+        return next((other for other in near if other is not torrent), None)
 
-    return [sharer(torrent, own) for torrent, own in zip(torrents, places)]
+    return [sharer(torrent, *place) for torrent, place in zip(torrents, located)]
 
 
 def _refusal(torrent: TorrentRecord, reason: str) -> RetentionVerdict:
     return RetentionVerdict(REFUSED, None, torrent.seeding_time, torrent.ratio, reason=reason)
 
 
-def _stops_the_pass(exc: QbittorrentClientError) -> bool:
+def _stops_the_pass(exc: Exception) -> bool:
     """Whether ``exc`` says that qBittorrent cannot be relied on, not that one torrent has a problem."""
 
-    return exc.status_code is None or exc.status_code in _SESSION_REFUSED
+    status = getattr(exc, "status_code", None)
+    return status is None or status in _SESSION_REFUSED
 
 
-def _may_have_happened(exc: QbittorrentClientError) -> bool:
+def _may_have_happened(exc: Exception) -> bool:
     """Whether a removal that failed with ``exc`` can have been carried out all the same: it was sent, and
     what came back is no answer, or a server error such as a proxy's timeout."""
 
+    status = getattr(exc, "status_code", None)
     never_sent = isinstance(exc.__cause__, urllib.error.URLError)
-    return not never_sent and (exc.status_code is None or exc.status_code >= 500)
+    return not never_sent and (status is None or status >= 500)
+
+
+def _describe(exc: Exception) -> str:
+    """What the record says about ``exc``: its text, or only its type where the text could quote an
+    announce URL, which carries the user's passkey."""
+
+    return str(exc) if isinstance(exc, (OSError, RuntimeError)) else type(exc).__name__
 
 
 class RetentionPass:
     """Judges a cycle's torrents and removes, with its data, each one whose obligation is met.
 
     A torrent that cannot be judged is refused with a reason, never skipped quietly, and an HTTP error
-    about one torrent refuses that torrent. When qBittorrent gives no answer, or refuses the session,
-    the pass stops and removes nothing more.
+    about one torrent refuses that torrent. When qBittorrent gives no answer or refuses the session, or
+    when it cannot be told where some torrent's data is, the pass stops and removes nothing more.
     """
 
     def __init__(self, client: QbittorrentClient, config: Config) -> None:
@@ -272,23 +287,15 @@ class RetentionPass:
         """Return what one pass did, for the caller to record, and the error that stopped it, if any.
 
         Every torrent is judged before the first one is removed, so a failure while judging removes
-        nothing. The pass never raises: a removal made before a failure must still be recorded.
+        nothing. The pass never raises: what it removed before a failure must still be recorded.
         """
 
         actions: list[ActionRecord] = []
+        errors: list[str] = []
         if not self._config.retention_enabled:
-            return actions, []
-        try:
-            error = self._run(torrents, actions)
-        except Exception as exc:  # noqa: BLE001 — see above
-            LOGGER.exception("Retention pass failed")
-            error = f"Retention pass failed: {type(exc).__name__}"
-        return actions, [error] if error else []
-
-    def _run(self, torrents: Sequence[TorrentRecord], actions: list[ActionRecord]) -> Optional[str]:
+            return actions, errors
         counts: Counter[str] = Counter()
         met: list[tuple[TorrentRecord, RetentionVerdict]] = []
-        stopped: Optional[QbittorrentClientError] = None
 
         def record(
             level: int, status: str, torrent: TorrentRecord, verdict: RetentionVerdict, note: str = ""
@@ -305,47 +312,45 @@ class RetentionPass:
             )
             LOGGER.log(level, "Retention %s %s", status, message)
 
-        for torrent, sharer in zip(torrents, _data_sharers(torrents)):
-            try:
-                verdict = self._judge(torrent, sharer)
-            except QbittorrentClientError as exc:
-                if _stops_the_pass(exc):
-                    stopped = exc
-                    break
-                verdict = _refusal(torrent, f"tracker list unavailable: {exc}")
-            if verdict.status == ELIGIBLE:
-                met.append((torrent, verdict))
-            elif verdict.status == REFUSED:
-                record(logging.WARNING, "refused", torrent, verdict)
-            else:
-                counts[verdict.status] += 1
+        try:
+            for torrent, sharer in zip(torrents, _data_sharers(torrents)):
+                try:
+                    verdict = self._judge(torrent, sharer)
+                except QbittorrentClientError as exc:
+                    if _stops_the_pass(exc):
+                        raise
+                    verdict = _refusal(torrent, f"tracker list unavailable: {exc}")
+                if verdict.status == ELIGIBLE:
+                    met.append((torrent, verdict))
+                elif verdict.status == REFUSED:
+                    record(logging.WARNING, "refused", torrent, verdict)
+                else:
+                    counts[verdict.status] += 1
 
-        for torrent, verdict in met if stopped is None else ():
-            if self._config.dry_run:
-                record(logging.INFO, "would_remove", torrent, verdict)
-                continue
-            try:
-                self._client.remove_torrent(torrent.torrent_hash)
-            except QbittorrentClientError as exc:
-                doubt = "; qBittorrent may have removed it" if _may_have_happened(exc) else ""
-                record(logging.ERROR, "failed", torrent, verdict, f": {exc}{doubt}")
-                if _stops_the_pass(exc):
-                    stopped = exc
-                    break
-            else:
-                record(logging.INFO, "removed", torrent, verdict)
+            for torrent, verdict in met:
+                if self._config.dry_run:
+                    record(logging.INFO, "would_remove", torrent, verdict)
+                    continue
+                try:
+                    self._client.remove_torrent(torrent.torrent_hash)
+                except Exception as exc:  # noqa: BLE001 — whatever ended it, the attempt goes on record
+                    doubt = "; qBittorrent may have removed it" if _may_have_happened(exc) else ""
+                    record(logging.ERROR, "failed", torrent, verdict, f": {_describe(exc)}{doubt}")
+                    if _stops_the_pass(exc):
+                        raise
+                else:
+                    record(logging.INFO, "removed", torrent, verdict)
+        except Exception as exc:  # noqa: BLE001 — see above
+            left = len(torrents) - sum(counts.values())
+            errors.append(f"Retention pass stopped with {left} of {len(torrents)} torrents left: {_describe(exc)}")
+            LOGGER.error("%s", errors[0], exc_info=not isinstance(exc, QbittorrentClientError))
 
-        left = len(torrents) - sum(counts.values())
         LOGGER.info(
             "Retention pass: eligible=%s removed=%s would_remove=%s failed=%s refused=%s not_yet=%s left=%s dry_run=%s",
             len(met), counts["removed"], counts["would_remove"], counts["failed"], counts["refused"],
-            counts[NOT_YET], left, self._config.dry_run,
+            counts[NOT_YET], len(torrents) - sum(counts.values()), self._config.dry_run,
         )
-        if stopped is None:
-            return None
-        error = f"Retention pass stopped with {left} of {len(torrents)} torrents left: {stopped}"
-        LOGGER.error("%s", error)
-        return error
+        return actions, errors
 
     def _judge(self, torrent: TorrentRecord, sharer: Optional[TorrentRecord]) -> RetentionVerdict:
         """One torrent's verdict. What the torrent list tells is checked before its trackers are asked for."""
@@ -358,8 +363,6 @@ class RetentionPass:
             # ``progress`` counts the selected files only; to its tracker, the torrent is still incomplete.
             if torrent.size is None or torrent.size != torrent.total_size:
                 return _refusal(torrent, f"selected size {torrent.size} is not the total size {torrent.total_size}")
-            if not torrent.content_path.is_absolute():
-                return _refusal(torrent, "no usable content path")
             if sharer is not None:
                 return _refusal(torrent, f"shares data with {sharer.name} (hash {sharer.torrent_hash})")
             announce_urls = self._client.fetch_trackers(torrent.torrent_hash)
