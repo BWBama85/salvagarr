@@ -131,7 +131,12 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(_judge(*PSEUDO_ENTRIES, *_announce("darkpeers.org"), ratio=1.0).status, ELIGIBLE)
 
     def test_an_announce_url_without_a_readable_host_is_refused_and_not_quoted(self) -> None:
-        for url in (f"darkpeers.org/{PASSKEY}/announce", f"http://[::1/{PASSKEY}", f"https:///{PASSKEY}", ""):
+        for url in (
+            f"darkpeers.org/{PASSKEY}/announce", f"http://[::1/{PASSKEY}", f"https:///{PASSKEY}", "",
+            # urlsplit() takes everything up to the first "/" for the host of these two.
+            f"https://tracker.example\\{PASSKEY}\\announce", f"https://tracker.example {PASSKEY}/announce",
+            f"**broken-tracker/{PASSKEY}/announce", "** [I2P] **",
+        ):
             with self.subTest(url=url):
                 self.assertRefused(_judge(*_announce("darkpeers.org"), url, ratio=9.0), "no readable host")
 

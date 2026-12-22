@@ -11,6 +11,7 @@ not appear in any of them, and one tracker can announce under several unrelated 
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from typing import Iterable, Optional, Sequence
 from urllib.parse import urlsplit
@@ -25,8 +26,11 @@ BY_SEED_TIME = "seed time"
 BY_RATIO = "ratio"
 BY_NONE = "none"
 
-#: qBittorrent lists its own peer sources beside the trackers, as ``** [DHT] **``.
-_PSEUDO_ENTRY_PREFIX = "**"
+#: The peer sources qBittorrent lists beside the trackers. Any other entry is a tracker.
+_PSEUDO_ENTRIES = frozenset({"** [DHT] **", "** [PeX] **", "** [LSD] **"})
+#: What a host is made of. Anything else in it (a backslash, a space) means the URL was misread, and
+#: the text may hold more than a host.
+_HOST = re.compile(r"[\w.:-]+")
 
 
 @dataclass(frozen=True)
@@ -69,9 +73,10 @@ def _announce_host(url: str) -> Optional[str]:
     """The lower-cased host of an announce URL, or ``None`` when it has none that can be read."""
 
     try:
-        return urlsplit(url).hostname or None
+        host = urlsplit(url).hostname or ""
     except ValueError:
         return None
+    return host if _HOST.fullmatch(host) else None
 
 
 def judge(
@@ -98,7 +103,7 @@ def judge(
     if progress < 1.0:
         return refuse(f"incomplete (progress {progress})")
 
-    hosts = {_announce_host(url) for url in announce_urls if not url.startswith(_PSEUDO_ENTRY_PREFIX)}
+    hosts = {_announce_host(url) for url in announce_urls if url not in _PSEUDO_ENTRIES}
     if not hosts:
         return refuse("no usable announce list")
     if None in hosts:
