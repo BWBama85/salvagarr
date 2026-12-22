@@ -11,15 +11,17 @@ not appear in any of them, and one tracker can announce under several unrelated 
 
 from __future__ import annotations
 
+import errno
 import logging
 import math
 import re
+import time
 import urllib.error
 from collections import Counter
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterable, Optional, Sequence
+from typing import TYPE_CHECKING, Callable, Iterable, Optional, Sequence
 
 from .models import ActionRecord, TorrentRecord
 from .qbittorrent import QbittorrentClient, QbittorrentClientError
@@ -187,8 +189,7 @@ def judge(
 RETENTION_ACTION = "retention-remove"
 
 #: qBittorrent's states of a finished torrent that is seeding, waiting or stopped (``pausedUP`` before
-#: 5.0, ``stoppedUP`` since). In any other one the data is being checked, when ``progress`` is the
-#: check's own, or is being moved or in error.
+#: 5.0, ``stoppedUP`` since). In any other one the data is being checked, is missing or is in error.
 _SETTLED_STATES = frozenset({"uploading", "stalledUP", "queuedUP", "forcedUP", "pausedUP", "stoppedUP"})
 
 #: HTTP answers about the session, not about one torrent. Every later call would get them too, and after
@@ -204,7 +205,10 @@ def _follow_links(path: Path) -> Path:
 
     try:
         return path.resolve(strict=True)
-    except FileNotFoundError:  # nothing downloaded yet, or a mount that only qBittorrent has
+    except OSError as exc:
+        # Nothing can be there: not downloaded yet, or on a mount that only qBittorrent has.
+        if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG):
+            raise
         return path.resolve()
 
 
@@ -214,6 +218,10 @@ def _locate(torrent: TorrentRecord) -> tuple[Path, set[Path]]:
     Raises when that cannot be told. Any other torrent could then share the data, so none may be removed.
     """
 
+    # qBittorrent moves torrents one by one, and lists each that waits where it was. By then its data can
+    # have gone ahead with another torrent that shares it and is already listed at the new place.
+    if torrent.state == "moving":
+        raise RuntimeError(f"qBittorrent is moving {torrent.name}, so where its data is cannot be told")
     # Until its metadata arrives a torrent has no path to report and no data, so a guess will do for it.
     known = torrent.content_path_reported or torrent.size == 0
     if not known or not torrent.content_path.is_absolute():
@@ -279,9 +287,12 @@ class RetentionPass:
     when it cannot be told where some torrent's data is, the pass stops and removes nothing more.
     """
 
-    def __init__(self, client: QbittorrentClient, config: Config) -> None:
+    def __init__(
+        self, client: QbittorrentClient, config: Config, clock: Callable[[], float] = time.time
+    ) -> None:
         self._client = client
         self._config = config
+        self._clock = clock
 
     def run(self, torrents: Sequence[TorrentRecord]) -> tuple[list[ActionRecord], list[str]]:
         """Return what one pass did, for the caller to record, and the error that stopped it, if any.
@@ -356,8 +367,9 @@ class RetentionPass:
         """One torrent's verdict. What the torrent list tells is checked before its trackers are asked for."""
 
         announce_urls: Sequence[str] = ()  # not asked for: an incomplete torrent is refused in any case
-        # While the data is checked, ``progress`` is the check's own and says nothing about the torrent.
-        if torrent.progress >= 1.0 or torrent.state.startswith("checking"):
+        seeding_time = torrent.seeding_time
+        # While its data is checked or missing, ``progress`` does not say whether the torrent was finished.
+        if torrent.progress >= 1.0 or torrent.state.startswith(("checking", "missingFiles")):
             if torrent.state not in _SETTLED_STATES:
                 return _refusal(torrent, f"state {torrent.state!r} is not that of a finished torrent at rest")
             # ``progress`` counts the selected files only; to its tracker, the torrent is still incomplete.
@@ -365,10 +377,17 @@ class RetentionPass:
                 return _refusal(torrent, f"selected size {torrent.size} is not the total size {torrent.total_size}")
             if sharer is not None:
                 return _refusal(torrent, f"shares data with {sharer.name} (hash {sharer.torrent_hash})")
+            # qBittorrent's seed time includes any from when only some of the files were selected, and the
+            # tracker's does not. So it counts from the last completion at most.
+            now = self._clock()
+            if not _readable(torrent.completed_at) or not 0 < torrent.completed_at <= now:
+                return _refusal(torrent, f"no usable completion time ({torrent.completed_at!r})")
+            if _readable(seeding_time):
+                seeding_time = min(seeding_time, int(now - torrent.completed_at))
             announce_urls = self._client.fetch_trackers(torrent.torrent_hash)
         return judge(
             progress=torrent.progress,
-            seeding_time=torrent.seeding_time,
+            seeding_time=seeding_time,
             ratio=torrent.ratio,
             announce_urls=announce_urls,
             rules=self._config.retention_rules,
