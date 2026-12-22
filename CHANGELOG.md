@@ -7,6 +7,103 @@ will be `v1.0.0`. Releases are cut with the `/release` skill
 
 <!-- release sections are inserted below this line, newest first -->
 
+## [1.2.0] - 2026-12-22
+
+### Highlights
+
+This release grows the web GUI from a duplicates viewer into the start of one interface for
+everything the cleaner does. It also adds read-only diagnostic scripts for the questions
+operators ask most: why nothing is being deleted, and where the pool's space went. Nothing is
+reconfigured: the new pages are read-only, no new script deletes anything, and existing
+settings keep their meaning.
+
+**Web GUI: a navigation shell and three new pages.**
+- **A new shell** (#115): the old single-file web module is now a package with a persistent
+  sidebar (a top bar on phones), a dark-first palette with a light mode, and at most three
+  headline tiles per page. Byte figures adapt their unit (`50.0 MiB` rather than `0.0 GiB`).
+- **Three read-only pages** (#141):
+  - **`/cleanup`**: the last run, every candidate with its grace timer, and recent
+    deletions (#116).
+  - **`/extraction`**: the extraction ledger and each archive's latest outcome (#117).
+  - **`/logs`**: a filterable snapshot of the running process's recent log records,
+    held in an in-memory buffer sized by the new `WEB_LOG_BUFFER_LINES` (default 2000),
+    with configured secrets and URL credentials redacted. The page doesn't refresh by
+    itself; reload it to see newer lines (#118).
+- **Each page has a JSON twin** under `/api/`. The existing routes, `/api/report` included,
+  are unchanged.
+- **Database:** the state database gains an `observed_size` column on its actions, added
+  automatically on upgrade.
+- **Hardening found in review:** HTTP errors show only the scheme and host, malformed
+  redirects are refused and closed, and filenames that are not valid UTF-8 are escaped
+  visibly.
+
+**Diagnostic scripts for the Unraid host.** Each runs against the cleaner's own container and
+deletes nothing. The first two are read-only. The third runs a dry-run scan, which updates the
+candidate database as any scan does, but doesn't write the last-run report:
+- **`scripts/why-not-eligible.sh`**: shows which eligibility check holds each candidate
+  back (#152, #153).
+- **`scripts/disk-space-audit.sh`**: reports the cleanup settings, the state-database
+  totals, and the saved last-run report. It also measures free space under the watch roots
+  that report records, so a root added since the last service run isn't measured until the
+  service has run again (#155, #156).
+- **`scripts/fresh-check.sh`**: refuses to run unless `DRY_RUN` is effectively on, then
+  previews what a scan would do from its own scan. It reports watch roots the scan skipped,
+  and fails on them (#158, #159).
+
+By default, all three show no stored or configured path, and they never print a configured
+credential. A URL once pasted into `WATCH_PATHS` can leave a credential fragment saved as a
+watch root, so set `SHOW_PATHS=1` only after checking that none was (see the README). The
+in-container analysis of the two read-only reports stops, as a best effort, after five
+minutes on a stuck mount. `fresh-check.sh`'s scan has no such deadline. A package mismatch is
+reported by its error class only (#208).
+
+**Operations and docs.**
+- `scripts/announce-disruption.sh` posts planned Unraid disruptions to Discord and raises
+  an Unraid notification.
+- The README is rewritten against the code (#126).
+- The release procedure now finds its release goal from the milestone named for the next
+  version, and fails closed when it can't read it (#209).
+
+### Changes
+
+- fix(release): read the release goal from the version-named milestone (#209) (02828d0)
+- fix(diag): the read-only reports name a package mismatch by its class only (#208) (de43019)
+- chore(agent): record that the project's issues are planned (#204) (2a2c95e)
+- chore(agent): refresh the baseline setup to 3 (#203) (ff20c0d)
+- feat(diag): fresh-check reports and fails on watch roots its scan skipped (#159) (ab6ad41)
+- feat(diag): fresh-check.sh judges DRY_RUN as the service does and previews from its own scan (#158) (f4305a3)
+- feat(diag): the audit reads the last-run report and measures free space under its roots (#156) (e6dad71)
+- feat(diag): disk-space-audit.sh reports cleanup settings and state-database totals (#155) (b7a70aa)
+- test(diag): the guarantees every read-only report makes, run against why-not-eligible.sh (#153) (ef883ca)
+- feat(diag): why-not-eligible.sh shows which check holds each candidate back (#152) (e9f99d5)
+- test(web): redaction tests use a token no checkout path contains (#150) (d1ea457)
+- chore(agent): retire baseline v3 (#142) (5972056)
+- feat(web): cleanup, extraction and logs pages; guard ignores URL schemes (#116, #117, #118, #131) (#141) (e7c3af8)
+- docs: rewrite the README (#126) (0b1d600)
+- chore(agent): adopt the baseline v4 workflow (#132) (4ab5e48)
+- fix(web): keep Regeneration current on a rejected rescan POST (#115) (ec64f91)
+- fix(web): nav can never cost a response; rescan POST unlocks to the report (#115) (97b9412)
+- fix(web): rescan unlock returns to status, safe 500 nav, honest hash line (#115) (7d64273)
+- fix(web): keep nav on POST refusals, server-context nav predicates (#115) (6201a9c)
+- fix(web): route-owned nav, active locked pages, tap-expandable paths (#115) (e6bff2b)
+- refactor(web): split web.py into a package with a nav shell and design tokens (#115) (aaa4344)
+- fix(ci): run the Python 3.9 job on ubuntu-24.04 (934c802)
+- feat(ops): announce planned Unraid disruptions to Discord and Unraid notify (949bca7)
+- docs: point the deletion guard's limits at #125 (#123) (0bb617f)
+- chore: record review-finding classes from PR #124 round five (8e1ff7f)
+- fix(agent): close the fifth round of guard bypasses (#123) (6f1deaf)
+- chore: record review-finding classes from PR #124 round four (9364beb)
+- fix(agent): close the fourth round of guard bypasses (#123) (20ebd89)
+- test(web): bind an ephemeral port in the loopback allow-list test (e677b07)
+- chore: record review-finding classes from PR #124 round three (e29db96)
+- fix(agent): close the third round of guard bypasses (#123) (6588141)
+- chore: record review-finding classes from PR #124 round two (8c2a24c)
+- fix(agent): close the second round of guard bypasses (#123) (761725c)
+- chore: record review-finding classes from PR #124 (b61f1da)
+- fix(agent): make the deletion guard fail closed (#123) (1ba581b)
+- fix(agent): trust symlinked baseline scripts; read heredoc data as data (#123) (dbf61bf)
+- feat(agent): enforce the deletion rule with a PreToolUse guard (#123) (cc7488d)
+
 ## [1.1.0] - 2026-07-21
 
 ### Highlights
