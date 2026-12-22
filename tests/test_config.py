@@ -421,6 +421,7 @@ class RetentionConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError) as raised:
             self._from_env(**env)
         self.assertIn(variable, str(raised.exception))
+        self.assertTrue(raised.exception.__suppress_context__ or raised.exception.__context__ is None)
         return str(raised.exception)
 
     def test_off_with_no_rules_by_default(self) -> None:
@@ -466,13 +467,15 @@ class RetentionConfigTests(unittest.TestCase):
         for entry in (
             "Bad", "Bad|bad.example|6", "Bad|bad.example|6|1.0|x", "Bad|bad.example|7|14|1.0",  # not four fields
             "Bad|bad.example|6|1.0,Two|two.example|7|1.0",  # "," for ";" between two rules
-            "|bad.example|6|1.0",
+            "|bad.example|6|1.0", "https://bad.example/announce|bad.example|6|1.0",
             "Bad||6|1.0", "Bad|,|6|1.0", "Bad|bad.example,|6|1.0",
             "Bad|https://bad.example/announce|6|1.0", "Bad|bad.example:443|6|1.0", "Bad|bad.example.|6|1.0",
             "Bad|*.bad.example|6|1.0", "Bad|bad.example two.example|6|1.0", "bad.example|Bad|6|1.0",
             *(f"Bad|bad.example|{days}|1.0" for days in ("", "x", "6d", "6.5", "-6", "+6", "1_0", "0", "٦", "1 4")),
             *(f"Bad|bad.example|6|{ratio}" for ratio in (
-                "", "x", "-1.0", "+1.0", "0.0", ".0", "1", "1.", "nan", "inf", "1.0e-3", "1_0.0", "1,0", "١.٠")),
+                "", "x", "-1.0", "+1.0", "0.0", ".0", "1", "1.", "nan", "inf", "1.0e-3", "1_0.0", "1,0", "١.٠",
+                "9" * 400 + ".0",
+            )),
             "Bad|bad.example|1.0|6", "Bad|bad.example|1|6",  # days and ratio swapped
         ):
             with self.subTest(entry=entry):
@@ -486,10 +489,14 @@ class RetentionConfigTests(unittest.TestCase):
     def test_a_refusal_never_quotes_the_value(self) -> None:
         url = "https://bad.example/0123456789abcdef/announce"
         for entry in (
-            url, f"Bad|{url}|6|1.0", f"{url}|Bad|6|1.0", f"Bad|bad.example|{url}|1.0", f"Bad|bad.example|6|{url}",
+            url, f"Bad|{url}|6|1.0", f"{url}|bad.example|6|1.0", f"Bad|bad.example|{url}|1.0",
+            f"Bad|bad.example|6|{url}",
         ):
             with self.subTest(entry=entry):
                 self.assertNotIn("0123456789abcdef", self.assertRefused("RETENTION_RULES", RETENTION_RULES=entry))
+        for variable in ("RETENTION_ENABLED", "RETENTION_SEED_BUFFER_SECONDS"):
+            with self.subTest(variable=variable):
+                self.assertNotIn("0123456789abcdef", self.assertRefused(variable, **{variable: url}))
 
     def test_enabled_without_a_rule_is_refused(self) -> None:
         for rules in ({}, {"RETENTION_RULES": ""}, {"RETENTION_RULES": " ; ; "}):

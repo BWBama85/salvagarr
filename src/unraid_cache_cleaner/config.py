@@ -118,6 +118,16 @@ def _parse_glob_list(value: Optional[str]) -> tuple[str, ...]:
     return tuple(merged)
 
 
+def _parse_retention_enabled(value: Optional[str]) -> bool:
+    """Parse ``RETENTION_ENABLED``. The error names the variable and never quotes the value, which can
+    be an announce URL pasted into the wrong field."""
+
+    try:
+        return _parse_bool(value, False)
+    except ValueError:
+        raise ValueError("RETENTION_ENABLED must be true or false") from None
+
+
 def _parse_seed_buffer(value: Optional[str], default: int = 14400) -> int:
     """Parse ``RETENTION_SEED_BUFFER_SECONDS``; a negative buffer would shorten every seed time."""
 
@@ -387,7 +397,7 @@ class Config:
                 os.getenv("HASH_CACHE_PATH", "/config/hash-cache.sqlite3")
             ),
             web_log_buffer_lines=max(0, _parse_int(os.getenv("WEB_LOG_BUFFER_LINES"), 2000)),
-            retention_enabled=_parse_bool(os.getenv("RETENTION_ENABLED"), False),
+            retention_enabled=_parse_retention_enabled(os.getenv("RETENTION_ENABLED")),
             retention_rules=parse_rules(os.getenv("RETENTION_RULES")),
             retention_seed_buffer_seconds=_parse_seed_buffer(os.getenv("RETENTION_SEED_BUFFER_SECONDS")),
         )

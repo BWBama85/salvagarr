@@ -79,15 +79,15 @@ def _parse_rule(entry: str) -> RetentionRule:
         raise ValueError("expected name|host,host,...|seed_days|min_ratio")
     name, host_list, days, ratio = fields
     hosts = [host.strip().lower() for host in host_list.split(",")]
-    if not name:
-        raise ValueError("the rule has no name")
+    if not name or "/" in name:  # every verdict carries the name, so a URL must not pass for one
+        raise ValueError("the rule needs a name, without a slash")
     if not all(_RULE_HOST.fullmatch(host) for host in hosts):
         raise ValueError("the hosts must be bare host names joined by commas, such as tracker.example.org")
     if not _RULE_DAYS.fullmatch(days) or int(days) == 0:
         raise ValueError("seed_days must be a whole number of days, 1 or more")
     # The decimal point tells the ratio from the days, so the two cannot be swapped unnoticed. A
     # ratio of zero would be met by every torrent at once.
-    if not _RULE_RATIO.fullmatch(ratio) or float(ratio) == 0:
+    if not _RULE_RATIO.fullmatch(ratio) or not 0 < float(ratio) < math.inf:
         raise ValueError("min_ratio must be above 0 and written with a decimal point, such as 1.0")
     return RetentionRule(name, frozenset(hosts), int(days) * 86400, float(ratio))
 
