@@ -261,8 +261,6 @@ class RetentionCallTests(unittest.TestCase):
             with self.subTest(body=body[:40]):
                 client, _fake = self._client(_FakeHTTPResponse(200, "", body.encode("utf-8")))
                 self._assert_unexpected_reply(lambda: client.fetch_trackers(_HASH), "/api/v2/torrents/trackers")
-        client, _fake = self._client(_FakeHTTPResponse(200, "", b'[{"url": "\xff"}]'))  # not UTF-8
-        self._assert_unexpected_reply(lambda: client.fetch_trackers(_HASH), "/api/v2/torrents/trackers")
 
     def _assert_unexpected_reply(self, call, api_path: str) -> None:
         with self.assertRaises(QbittorrentClientError) as raised:
@@ -294,14 +292,17 @@ class RetentionCallTests(unittest.TestCase):
                     client.remove_torrent(value)
                 self.assertEqual(fake.requests, [])
 
-    def test_a_removal_redirected_to_another_page_is_not_reported_as_accepted(self) -> None:
-        for page in (b"<html>Sign in", b"<html>Acc\xe8s"):  # the second is not UTF-8
-            with self.subTest(page=page):
-                client, fake = self._client(
-                    _FakeHTTPResponse(302, "Location: http://qbt:8080/signin\n"), _FakeHTTPResponse(200, "", page)
-                )
-                self._assert_unexpected_reply(lambda: client.remove_torrent(_HASH), "/api/v2/torrents/delete")
-                self.assertEqual(self._calls(fake)[-1], ("GET", "/signin"))
+    def test_a_removal_answered_with_a_page_is_not_reported_as_accepted(self) -> None:
+        client, _fake = self._client(_FakeHTTPResponse(200, "", b"<html>Sign in"))
+        self._assert_unexpected_reply(lambda: client.remove_torrent(_HASH), "/api/v2/torrents/delete")
+
+    def test_a_redirected_removal_is_not_reported_as_accepted(self) -> None:
+        # Followed, it would be a GET, and an empty answer to that would pass for qBittorrent's own.
+        client, fake = self._client(_FakeHTTPResponse(302, "Location: http://qbt:8080/other\n"), _EMPTY)
+        with self.assertRaises(QbittorrentClientError) as raised:
+            client.remove_torrent(_HASH)
+        self.assertEqual(raised.exception.status_code, 302)
+        self.assertEqual(self._calls(fake)[-1], ("POST", "/api/v2/torrents/delete"))
 
     def test_an_expired_session_is_renewed_once(self) -> None:
         for call, reply in (("fetch_trackers", _json_reply([])), ("remove_torrent", _EMPTY)):
@@ -321,8 +322,8 @@ class RetentionCallTests(unittest.TestCase):
 
     def test_a_call_whose_session_cannot_be_renewed_stays_refused(self) -> None:
         # Whatever the login says or does not say, the call itself got a 403: nothing was carried out.
-        for answer in (_FakeHTTPResponse(200, "", b"Fails."), _FakeHTTPResponse(401, ""), _FakeHTTPResponse(503, ""),
-                       OSError("dropped")):
+        for answer in (_FakeHTTPResponse(200, "", b"Fails."), _FakeHTTPResponse(200, "", b"\xff"),
+                       _FakeHTTPResponse(401, ""), _FakeHTTPResponse(503, ""), OSError("dropped")):
             with self.subTest(answer=answer):
                 logins = [_FakeHTTPResponse(200, _LOGIN_HEADERS, b"Ok."), answer]
 

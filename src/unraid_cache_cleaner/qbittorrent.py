@@ -231,13 +231,8 @@ class QbittorrentClient(JsonHttpClient):
         self.login()
         api_path = "/api/v2/torrents/delete"
         # qBittorrent keeps the files for any ``deleteFiles`` but ``true``, and answers with an empty
-        # body. Another body is another page: a redirect turns the POST into a GET of, say, a proxy's
-        # sign-in form, and nothing was removed.
-        try:
-            page = self._request("POST", api_path, form_data={"hashes": torrent_hash, "deleteFiles": "true"})
-        except ValueError:  # not UTF-8
-            page = "unreadable"
-        if page:
+        # body. Another body is another page, such as a proxy's sign-in form, and nothing was removed.
+        if self._request("POST", api_path, form_data={"hashes": torrent_hash, "deleteFiles": "true"}):
             raise self._unexpected_reply(api_path)
 
     @staticmethod

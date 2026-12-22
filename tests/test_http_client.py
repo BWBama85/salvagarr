@@ -305,6 +305,15 @@ class TaxonomyTests(unittest.TestCase):
             plex.fetch_sections()
         self.assertIn("HTTP 302 Found: Plex sent a redirect with a malformed location", str(ctx.exception))
 
+    def test_a_body_that_is_not_utf8_is_the_service_error(self) -> None:
+        client = _DemoClient("http://demo:9000", "T")
+        client._opener.add_handler(_FakeHTTPHandler(lambda req: _FakeHTTPResponse(200, "", b"\xff")))
+        with self.assertRaises(_DemoError) as ctx:
+            client.get_json("/thing")
+        self.assertEqual(str(ctx.exception), "Demo sent a response that is not UTF-8")
+        self.assertEqual(ctx.exception.status_code, 200)  # an answer did arrive
+        self.assertTrue(ctx.exception.__suppress_context__)  # the raw error, with the body, stays out of a traceback
+
     def test_a_credential_in_the_base_url_query_never_reaches_messages(self) -> None:
         client = _DemoClient("http://demo:9000/?X-Plex-Token=QUERYSECRET", "T", max_attempts=2, backoff_seconds=0,
                              sleep=lambda _s: None)

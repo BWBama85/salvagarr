@@ -44,7 +44,7 @@ def status_text(code: int) -> str:
 
 
 class HostBoundRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Refuse redirects that would carry credentials off the configured host.
+    """Refuse redirects that would carry credentials off the configured host, or turn a POST into a GET.
 
     A redirect is followed only when it stays on ``allowed_host`` and does not
     downgrade TLS (an ``https`` deployment never follows a redirect to plaintext
@@ -52,6 +52,9 @@ class HostBoundRedirectHandler(urllib.request.HTTPRedirectHandler):
     via ``error_factory``, so each client surfaces its own ``*ClientError`` —
     before the redirected request is issued. Same-host port changes and
     ``http`` -> ``https`` upgrades — common reverse-proxy behaviour — stay allowed.
+
+    A redirected POST is refused wherever it points. urllib would follow it with a GET, so the
+    service would never get the request, and the target's answer would pass for its result.
 
     ``error_factory`` is called ``error_factory(message, status_code=code)``; the
     per-client ``*ClientError`` types all accept that signature. ``service_name``
@@ -117,6 +120,12 @@ class HostBoundRedirectHandler(urllib.request.HTTPRedirectHandler):
             raise self._error_factory(
                 f"{status_text(code)}: {self._service_name} sent {reason} redirect; refusing to "
                 "follow it so credentials stay on-box.",
+                status_code=code,
+            )
+        if req.get_method() == "POST":
+            _close(fp)
+            raise self._error_factory(
+                f"{status_text(code)}: {self._service_name} redirected a POST; refusing to follow it.",
                 status_code=code,
             )
         return super().redirect_request(req, fp, code, msg, headers, newurl)
