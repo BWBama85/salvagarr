@@ -285,6 +285,18 @@ class ReleaseGoalTests(unittest.TestCase):
                     self.assertEqual({m["title"]: m["state"] for m in state["milestones"]}["v1.2.0"], "open")
                     self.assertEqual(state["issues"][0]["milestone"], "v1.2.0")
 
+    def test_roll_keeps_the_shipped_goal_open_when_no_next_goal_can_be_made(self) -> None:
+        # Even an empty shipped milestone stays open: closing it would leave no release goal.
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                result, state = self.run_block(shell, ROLL, milestones=[(3, "v1.2.0", "open")], issues=[],
+                                               fail=["create"])
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("WARNING: could not create the milestone v1.3.0", result.stdout)
+                self.assertIn("WARNING: v1.2.0 left open", result.stdout)
+                self.assertEqual(state["milestones"], [{"number": 3, "title": "v1.2.0", "state": "open"}])
+
     def test_roll_reports_a_milestone_it_could_not_close(self) -> None:
         result, state = self.run_block(SHELLS[0], ROLL, milestones=[(3, "v1.2.0", "open"), (2, "v2.0.0", "open")],
                                        issues=[], fail=["patch"])

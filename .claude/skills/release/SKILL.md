@@ -281,10 +281,11 @@ if OPEN_MS="$(gh api --paginate 'repos/:owner/:repo/milestones?state=open&per_pa
   for pair in $(printf '%s\n' "$SHIPPED"); do
     title="${pair#*:}"
     left="it still had open issues after 20 rounds of 100"
-    for round in $(seq 1 20); do
+    for round in $(seq 1 21); do
+      if [ -z "$NEXT_GOAL" ]; then left="there is no next goal to take its open issues or the work after it"; break; fi
       NUMS="$(gh issue list --milestone "$title" --state open --limit 100 --json number --jq '.[].number')" || { left="its open issues could not be listed"; break; }
       if [ -z "$NUMS" ]; then left=""; break; fi
-      if [ -z "$NEXT_GOAL" ]; then left="there is no next goal to move its open issues to"; break; fi
+      [ "$round" -le 20 ] || break
       moved=1
       for n in $(printf '%s\n' "$NUMS"); do
         gh issue edit "$n" --milestone "$NEXT_GOAL" >/dev/null || { moved=0; left="#$n could not be moved to $NEXT_GOAL"; }
