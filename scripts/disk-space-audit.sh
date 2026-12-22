@@ -126,7 +126,8 @@ try:
     Config.ensure_directories = lambda self: None
     config = Config.from_env()
 except (ImportError, AttributeError, TypeError) as exc:
-    sys.exit(f"ABORT: this container's cleaner package does not match the script: {exc}")
+    # Only the class is shown: the message can name the package's files.
+    sys.exit(f"ABORT: this container's cleaner package does not match the script ({type(exc).__name__}).")
 except Exception as exc:
     sys.exit(f"ABORT: could not load the cleaner's configuration in this container: {type(exc).__name__}")
 
