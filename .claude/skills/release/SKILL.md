@@ -84,24 +84,29 @@ Ensure the `release-blocker` label exists so the goal gate below can query it (i
 
 ```bash
 gh label create release-blocker --color B60205 \
-  --description "Must land before the current Next release milestone can be cut" 2>/dev/null || true
+  --description "Must land before the current release goal's milestone can be cut" 2>/dev/null || true
 ```
 
 ## Release-goal gate — before bumping anything
 
-Release goals live in the rolling **`Next release`** milestone + the **`release-blocker`** label (see `CLAUDE.md` → "Release goals"). Enforce it here so an abort has zero side effects:
+Release goals are open milestones named for a version (`v1.2.0`), plus the **`release-blocker`** label (see `CLAUDE.md` → "Release goals"). The current goal is the open milestone with the lowest version above the last release tag, the same rule `/next` uses. Enforce it here so an abort has zero side effects:
 
 ```bash
-if [ "$DRY_RUN" != 1 ]; then
-  BLOCKERS="$(gh issue list --milestone "Next release" --label release-blocker --state open \
-    --json number,title --jq '.[] | "#\(.number) \(.title)"')"
+LAST="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !seen++')"
+OPEN_MS="$(gh api --paginate 'repos/:owner/:repo/milestones?state=open&per_page=100' --jq '.[] | "\(.number) \(.title)"')" || { echo "ERROR: could not read the milestones — cut is blocked"; exit 1; }
+GOAL="$(printf '%s\n' "$OPEN_MS" | awk -v last="${LAST#v}" 'function gt(x, y, a, b, i) { split(x, a, "."); split(y, b, "."); for (i = 1; i <= 3; i++) if (a[i] + 0 != b[i] + 0) return a[i] + 0 > b[i] + 0; return 0 } $2 ~ /^v[0-9]+[.][0-9]+[.][0-9]+$/ { v = substr($2, 2); if (gt(v, last) && (best == "" || gt(best, v))) best = v } END { if (best != "") print "v" best }')"
+if [ -z "$GOAL" ]; then
+  echo "release goal: none (no open version milestone above ${LAST:-the first release})"
+else
+  BLOCKERS="$(gh issue list --milestone "$GOAL" --label release-blocker --state open --limit 200 --json number,title --jq '.[] | "#\(.number) \(.title)"')" || { echo "ERROR: could not read the release-blocker issues of $GOAL — cut is blocked"; exit 1; }
   if [ -n "$BLOCKERS" ]; then
-    echo "ERROR: open release-blocker issues in Next release — cut is blocked:"; echo "$BLOCKERS"; exit 1
+    echo "ERROR: open release-blocker issues in $GOAL — cut is blocked:"; echo "$BLOCKERS"; exit 1
   fi
+  echo "release goal: $GOAL, no open release-blocker"
 fi
 ```
 
-The gate **hard-fails** (`exit 1`) when any blocker is open — a `gh issue list` that merely prints could be walked past unnoticed, defeating the zero-side-effect abort. Those issues are declared must-land-before-release; finish them, drop the `release-blocker` label, or move them out of `Next release` before cutting. There is no override flag — a release is deliberate and interactive — so the sole exception is the owner explicitly saying "release anyway" **in-session**, in which case skip this gate and continue. A `--dry-run` **skips this gate** (it ships nothing).
+The gate **hard-fails** (`exit 1`) when any blocker is open, and when it cannot read the milestones or the blockers. A `gh` call that fails or prints nothing could otherwise be walked past unnoticed, defeating the zero-side-effect abort. Those issues are declared must-land-before-release: finish them, drop the `release-blocker` label, or move them out of the goal's milestone before cutting. There is no override flag, because a release is deliberate and interactive. The sole exception is the owner explicitly saying "release anyway" **in-session**, in which case skip this gate and continue. A `--dry-run` runs this gate too, so a blocked release shows as blocked before anything is written.
 
 ## Compute the version
 
@@ -262,17 +267,23 @@ fi
 
 ## Roll the release milestone — best-effort, after the tag is pushed
 
-The tag is the source of truth; a milestone hiccup must never fail a release that already shipped. Turn the shipped `Next release` bucket into the version's record and open a fresh one:
+The tag is the source of truth; a milestone hiccup must never fail a release that already shipped. Every open version milestone at or below `$VERSION` has shipped, so it is closed. Its open issues move to the next goal: the open milestone with the lowest version above `$VERSION`, or, where there is none, a new one for the next minor version:
 
 ```bash
-MS="$(gh api repos/:owner/:repo/milestones --jq '.[] | select(.title=="Next release") | .number')"
-if [ -n "$MS" ]; then
-  gh api --method PATCH repos/:owner/:repo/milestones/"$MS" -f title="$VERSION"
-  gh api repos/:owner/:repo/milestones -f title="Next release" -f state=open
-  for n in $(gh issue list --milestone "$VERSION" --state open --limit 100 --json number --jq '.[].number'); do
-    gh issue edit "$n" --milestone "Next release"
+if OPEN_MS="$(gh api --paginate 'repos/:owner/:repo/milestones?state=open&per_page=100' --jq '.[] | "\(.number) \(.title)"')"; then
+  SHIPPED="$(printf '%s\n' "$OPEN_MS" | awk -v ver="${VERSION#v}" 'function gt(x, y, a, b, i) { split(x, a, "."); split(y, b, "."); for (i = 1; i <= 3; i++) if (a[i] + 0 != b[i] + 0) return a[i] + 0 > b[i] + 0; return 0 } $2 ~ /^v[0-9]+[.][0-9]+[.][0-9]+$/ { if (!gt(substr($2, 2), ver)) print $1 ":" $2 }')"
+  NEXT_GOAL="$(printf '%s\n' "$OPEN_MS" | awk -v last="${VERSION#v}" 'function gt(x, y, a, b, i) { split(x, a, "."); split(y, b, "."); for (i = 1; i <= 3; i++) if (a[i] + 0 != b[i] + 0) return a[i] + 0 > b[i] + 0; return 0 } $2 ~ /^v[0-9]+[.][0-9]+[.][0-9]+$/ { v = substr($2, 2); if (gt(v, last) && (best == "" || gt(best, v))) best = v } END { if (best != "") print "v" best }')"
+  if [ -n "$SHIPPED" ] && [ -z "$NEXT_GOAL" ]; then
+    NEXT_GOAL="$(printf '%s\n' "${VERSION#v}" | awk -F. '{print "v" $1 "." ($2 + 1) ".0"}')"
+    gh api repos/:owner/:repo/milestones -f title="$NEXT_GOAL" -f state=open >/dev/null
+  fi
+  for pair in $(printf '%s\n' "$SHIPPED"); do
+    for n in $(gh issue list --milestone "${pair#*:}" --state open --limit 200 --json number --jq '.[].number'); do
+      gh issue edit "$n" --milestone "$NEXT_GOAL"
+    done
+    gh api --method PATCH "repos/:owner/:repo/milestones/${pair%%:*}" -f state=closed >/dev/null
   done
-  gh api --method PATCH repos/:owner/:repo/milestones/"$MS" -f state=closed
+  echo "milestones closed: $(printf '%s\n' "$SHIPPED" | awk -F: 'NF {print $2}' | xargs) — next goal: ${NEXT_GOAL:-unchanged}"
 fi
 ```
 
@@ -290,13 +301,13 @@ Skip this entirely on a `--dry-run`.
 /release --dry-run minor
 ```
 
-Runs preflight (minus the goal gate), computes the version, writes the CHANGELOG section and the version bumps, then **stops** — nothing is committed, tagged, pushed, or released. Inspect `git diff`, then `git checkout -- .` to discard, or re-run without `--dry-run` to ship.
+Runs preflight and the goal gate (a blocked release stops here too), computes the version, writes the CHANGELOG section and the version bumps, then **stops** — nothing is committed, tagged, pushed, or released. Inspect `git diff`, then `git checkout -- .` to discard, or re-run without `--dry-run` to ship.
 
 ## Failure surface
 
 - **"not on main" / "working tree not clean" / "main diverges"** — fix the git state; never `--no-verify` past it.
 - **"CI on HEAD is not success"** — do not release a red (or un-tested) commit. Fix the run and re-merge first. `"missing"` means HEAD predates a CI run — push a trivial commit or wait for CI, don't skip the check.
 - **"tag already exists"** — that version already shipped; pick the next bump.
-- **Release-goal gate prints blockers** — finish them, drop the `release-blocker` label, or move them out of `Next release` before cutting (or get explicit owner "release anyway").
+- **Release-goal gate prints blockers** — finish them, drop the `release-blocker` label, or move them out of the goal's milestone before cutting (or get explicit owner "release anyway").
 - **Publish workflow fails mid-build** — do **not** delete the tag (that rewrites history and orphans the GitHub Release). Investigate the run, fix forward, cut the next patch.
 - **`gh run watch` unavailable** — fall back to the printed run URL.
