@@ -133,9 +133,10 @@ class RefusalTests(unittest.TestCase):
     def test_an_announce_url_without_a_readable_host_is_refused_and_not_quoted(self) -> None:
         for url in (
             f"darkpeers.org/{PASSKEY}/announce", f"http://[::1/{PASSKEY}", f"https:///{PASSKEY}", "",
-            # urlsplit() takes everything up to the first "/" for the host of these two.
-            f"https://tracker.example\\{PASSKEY}\\announce", f"https://tracker.example {PASSKEY}/announce",
-            f"**broken-tracker/{PASSKEY}/announce", "** [I2P] **",
+            # urlsplit() finds a host in each of these, for most of them with the passkey in it.
+            *(f"https://tracker.example{gap}{PASSKEY}/announce" for gap in "\\ \t\r\n%,;&:"),
+            f"https://user@{PASSKEY}@tracker.example/announce", f"{PASSKEY} https://darkpeers.org/announce",
+            f"**broken-tracker/{PASSKEY}", "** [I2P] **",
         ):
             with self.subTest(url=url):
                 self.assertRefused(_judge(*_announce("darkpeers.org"), url, ratio=9.0), "no readable host")
@@ -154,6 +155,7 @@ class HostMatchingTests(unittest.TestCase):
             "https://darkpeers.org/announce",
             f"HTTPS://DarkPeers.ORG:2096/{PASSKEY}/announce",
             f"udp://darkpeers.org:6969/announce?passkey={PASSKEY}",
+            f"wss://{PASSKEY}:x@darkpeers.org",
             "http://darkpeers.org/tracker.torrentleech.org/announce",
         ):
             with self.subTest(url=url):

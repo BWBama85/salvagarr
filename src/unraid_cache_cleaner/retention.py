@@ -14,7 +14,6 @@ import math
 import re
 from dataclasses import dataclass
 from typing import Iterable, Optional, Sequence
-from urllib.parse import urlsplit
 
 #: What a verdict says: the obligation is met, not met yet, or cannot be judged.
 ELIGIBLE = "eligible"
@@ -28,9 +27,12 @@ BY_NONE = "none"
 
 #: The peer sources qBittorrent lists beside the trackers. Any other entry is a tracker.
 _PSEUDO_ENTRIES = frozenset({"** [DHT] **", "** [PeX] **", "** [LSD] **"})
-#: What a host is made of. Anything else in it (a backslash, a space) means the URL was misread, and
-#: the text may hold more than a host.
-_HOST = re.compile(r"[\w.:-]+")
+#: ``scheme://[user@]host[:port]``, then a path, a query or nothing. Matched against the raw text,
+#: because a refusal names the host: ``urlsplit`` drops tabs and newlines and lets a backslash or a
+#: space into the host, and what it then takes for one can hold the passkey.
+_ANNOUNCE_URL = re.compile(
+    r"[a-z][a-z0-9+.-]*://(?:[^\s\\/?#@]*@)?(\[[0-9a-f:.]+\]|[\w.-]+)(?::[0-9]*)?(?=[/?#]|\Z)", re.IGNORECASE
+)
 
 
 @dataclass(frozen=True)
@@ -72,11 +74,8 @@ def _readable(value: object) -> bool:
 def _announce_host(url: str) -> Optional[str]:
     """The lower-cased host of an announce URL, or ``None`` when it has none that can be read."""
 
-    try:
-        host = urlsplit(url).hostname or ""
-    except ValueError:
-        return None
-    return host if _HOST.fullmatch(host) else None
+    match = _ANNOUNCE_URL.match(url)
+    return match.group(1).lower() if match else None
 
 
 def judge(
