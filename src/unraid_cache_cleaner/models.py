@@ -46,6 +46,9 @@ class TorrentRecord:
     seeding_time: Optional[float] = None
     size: Optional[int] = None
     total_size: Optional[int] = None
+    # When the last selected file was complete, in epoch seconds. Selecting more files starts it anew,
+    # while ``seeding_time`` goes on from where it was.
+    completed_at: Optional[float] = None
     # ``False`` when the reply gave no content path, and ``content_path`` is a guess from the name.
     content_path_reported: bool = True
 

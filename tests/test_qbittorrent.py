@@ -229,18 +229,16 @@ class RetentionCallTests(unittest.TestCase):
     def _calls(fake) -> list:
         return [(req.get_method(), urlparse(req.full_url).path) for req in fake.requests]
 
-    def test_the_torrent_list_carries_ratio_seed_time_and_sizes(self) -> None:
-        client, _fake = self._client(_json_reply([
-            {"hash": _HASH, "progress": 1, "ratio": 0.5, "seeding_time": 604800, "size": 1234, "total_size": 5678},
-            {"hash": _HASH, "progress": 1, "ratio": 1, "seeding_time": 0, "size": 0, "total_size": 0},
-            {"hash": _HASH, "progress": 1},
-            {"hash": _HASH, "progress": 1, "ratio": None, "seeding_time": "604800", "size": True, "total_size": 1.5},
-            {"hash": _HASH, "progress": 1, "ratio": -1, "seeding_time": -1, "size": -1, "total_size": -1},
-        ]))
+    def test_the_torrent_list_carries_what_retention_judges_by(self) -> None:
+        keys = ("ratio", "seeding_time", "size", "total_size", "completion_on")
+        rows = [(0.5, 604800, 1234, 5678, 1766440000), (1, 0, 0, 0, 0), (None, "604800", True, 1.5, "now"), (-1,) * 5]
+        client, _fake = self._client(_json_reply(
+            [{"hash": _HASH, "progress": 1, **dict(zip(keys, row))} for row in rows] + [{"hash": _HASH, "progress": 1}]
+        ))
         self.assertEqual(
-            [(t.ratio, t.seeding_time, t.size, t.total_size) for t in client.fetch_torrents()],
-            # Unknown is None, never zero. A negative ratio is kept for the verdict to refuse by value.
-            [(0.5, 604800, 1234, 5678), (1, 0, 0, 0), (None,) * 4, (None,) * 4, (-1, -1, None, None)],
+            [(t.ratio, t.seeding_time, t.size, t.total_size, t.completed_at) for t in client.fetch_torrents()],
+            # Unknown is None, never zero. A negative number is kept for the verdict to refuse by value.
+            [rows[0], rows[1], (None,) * 5, (-1, -1, None, None, -1), (None,) * 5],
         )
 
     def test_a_content_path_guessed_from_the_name_is_told_from_a_reported_one(self) -> None:

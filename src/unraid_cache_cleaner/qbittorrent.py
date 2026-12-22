@@ -196,6 +196,7 @@ class QbittorrentClient(JsonHttpClient):
                     seeding_time=_number(item.get("seeding_time")),
                     size=_byte_count(item.get("size")),
                     total_size=_byte_count(item.get("total_size")),
+                    completed_at=_number(item.get("completion_on")),
                     content_path_reported=bool(item.get("content_path")),
                 )
             )
