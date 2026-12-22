@@ -2091,6 +2091,32 @@ class DiagnosticScriptTests(unittest.TestCase):
                 for path in (str(REPO / "src"), "pkg-zq"):
                     self.assertNotIn(path, result.stdout + result.stderr)
 
+    def test_readers_name_no_package_file_when_the_package_does_not_match(self) -> None:
+        cases = (
+            # The installed package lacks the name the readers import; the error's text names
+            # the module's file.
+            ("ImportError", "import unraid_cache_cleaner.config as config\ndel config.Config\n"),
+            # An older Config without the constructor the readers call.
+            ("AttributeError", "from unraid_cache_cleaner.config import Config\ndel Config.from_env\n"),
+        )
+        for index, (kind, body) in enumerate(cases):
+            hook = self.tmp / f"hook-{index}"
+            hook.mkdir()
+            (hook / "sitecustomize.py").write_text(body)
+            for script in READERS:
+                for show_paths in ("", "1"):
+                    with self.subTest(script=script, kind=kind, show_paths=show_paths):
+                        result = self.run_script(
+                            script, SHOW_PATHS=show_paths, PYTHONPATH=f"{hook}{os.pathsep}{REPO / 'src'}"
+                        )
+
+                        output = result.stdout + result.stderr
+                        self.assertNotEqual(result.returncode, 0, output)
+                        self.assertIn(f"package does not match the script ({kind})", output)
+                        self.assertNotIn("Traceback", result.stderr)
+                        for path in (str(REPO / "src"), "unraid_cache_cleaner/config.py", str(hook)):
+                            self.assertNotIn(path, output)
+
     def test_fresh_check_hides_a_scheme_relative_root(self) -> None:
         result = self.run_script("fresh-check.sh", WATCH_PATHS=f"{self.data},//tracker.example/dl?token=sr-secret")
 
