@@ -16,6 +16,7 @@ import logging
 import math
 import re
 import time
+import traceback
 import urllib.error
 from collections import Counter
 from dataclasses import dataclass
@@ -197,6 +198,15 @@ _SETTLED_STATES = frozenset({"uploading", "stalledUP", "queuedUP", "forcedUP", "
 _SESSION_REFUSED = (401, 403)
 
 
+class _Unlocated(Exception):
+    """It cannot be told where one torrent's data is. Any other could then share it, so none may be removed."""
+
+
+#: What is expected to stop a pass, or to end one removal. Only these are recorded with their text, which is
+#: written for it. That of any other exception could hold anything, an announce URL with its passkey included.
+_EXPECTED = (QbittorrentClientError, _Unlocated)
+
+
 def _follow_links(path: Path) -> Path:
     """``path`` with its symbolic links resolved, as far as it exists here.
 
@@ -215,19 +225,22 @@ def _follow_links(path: Path) -> Path:
 def _locate(torrent: TorrentRecord) -> tuple[Path, set[Path]]:
     """Where the torrent's data is, and every folder that leads there, all with symbolic links resolved.
 
-    Raises when that cannot be told. Any other torrent could then share the data, so none may be removed.
+    Raises :class:`_Unlocated` when that cannot be told.
     """
 
     # qBittorrent moves torrents one by one, and lists each that waits where it was. By then its data can
     # have gone ahead with another torrent that shares it and is already listed at the new place.
     if torrent.state == "moving":
-        raise RuntimeError(f"qBittorrent is moving {torrent.name}, so where its data is cannot be told")
-    # Until its metadata arrives a torrent has no path to report and no data, so a guess will do for it.
-    known = torrent.content_path_reported or torrent.size == 0
-    if not known or not torrent.content_path.is_absolute():
-        raise RuntimeError(f"qBittorrent reports no usable content path for {torrent.name}")
-    data = _follow_links(torrent.content_path)
-    return data, {*data.parents, *(_follow_links(folder) for folder in torrent.content_path.parents)}
+        raise _Unlocated(f"qBittorrent is moving {torrent.name}, so where its data is cannot be told")
+    # Until its metadata arrives a torrent has no path to report, no size and no data. A guess will do for it.
+    no_metadata = torrent.size == 0 and torrent.total_size is None
+    if not (torrent.content_path_reported or no_metadata) or not torrent.content_path.is_absolute():
+        raise _Unlocated(f"qBittorrent reports no usable content path for {torrent.name}")
+    try:
+        data = _follow_links(torrent.content_path)
+        return data, {*data.parents, *(_follow_links(folder) for folder in torrent.content_path.parents)}
+    except (OSError, RuntimeError) as exc:  # up to Python 3.12, a loop of links is a RuntimeError
+        raise _Unlocated(f"the content path of {torrent.name} cannot be followed: {exc}") from exc
 
 
 def _data_sharers(torrents: Sequence[TorrentRecord]) -> list[Optional[TorrentRecord]]:
@@ -273,10 +286,9 @@ def _may_have_happened(exc: Exception) -> bool:
 
 
 def _describe(exc: Exception) -> str:
-    """What the record says about ``exc``: its text, or only its type where the text could quote an
-    announce URL, which carries the user's passkey."""
+    """What the record says about ``exc``."""
 
-    return str(exc) if isinstance(exc, (OSError, RuntimeError)) else type(exc).__name__
+    return str(exc) if isinstance(exc, _EXPECTED) else type(exc).__name__
 
 
 class RetentionPass:
@@ -354,7 +366,9 @@ class RetentionPass:
         except Exception as exc:  # noqa: BLE001 — see above
             left = len(torrents) - sum(counts.values())
             errors.append(f"Retention pass stopped with {left} of {len(torrents)} torrents left: {_describe(exc)}")
-            LOGGER.error("%s", errors[0], exc_info=not isinstance(exc, QbittorrentClientError))
+            # The log also says where an unexpected exception was raised, but no more of its text.
+            where = [] if isinstance(exc, _EXPECTED) else ["\n", *traceback.format_tb(exc.__traceback__)]
+            LOGGER.error("%s%s", errors[0], "".join(where).rstrip())
 
         LOGGER.info(
             "Retention pass: eligible=%s removed=%s would_remove=%s failed=%s refused=%s not_yet=%s left=%s dry_run=%s",
@@ -378,7 +392,8 @@ class RetentionPass:
             if sharer is not None:
                 return _refusal(torrent, f"shares data with {sharer.name} (hash {sharer.torrent_hash})")
             # qBittorrent's seed time includes any from when only some of the files were selected, and the
-            # tracker's does not. So it counts from the last completion at most.
+            # tracker's does not. So at most the time since the last completion counts. The list does not say
+            # how much of that the torrent was stopped.
             now = self._clock()
             if not _readable(torrent.completed_at) or not 0 < torrent.completed_at <= now:
                 return _refusal(torrent, f"no usable completion time ({torrent.completed_at!r})")

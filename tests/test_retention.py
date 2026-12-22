@@ -215,6 +215,12 @@ NO_REPLY = _client_error(TimeoutError("timed out"))
 NOT_SENT = _client_error(urllib.error.URLError("refused"))
 
 
+def _bugs() -> list[Exception]:
+    """Exceptions nobody expects, with a text that must not be repeated."""
+
+    return [kind(f"https://tracker.example/{PASSKEY}/announce") for kind in (KeyError, RuntimeError, OSError)]
+
+
 def _http_error(status: int) -> QbittorrentClientError:
     return QbittorrentClientError(f"HTTP {status} from qBittorrent", status_code=status)
 
@@ -462,8 +468,10 @@ class RetentionPassTests(unittest.TestCase):
     def test_a_content_path_that_was_not_reported_removes_nothing(self) -> None:
         reason = "no usable content path for other"
         self._assert_nothing_removed_beside(reason, content_path=Path("relative"))
-        for size in (1234, None):
-            self._assert_nothing_removed_beside(reason, content_path_reported=False, size=size)
+        for size, total_size in ((1234, 1234), (None, None), (0, 1234)):
+            self._assert_nothing_removed_beside(
+                reason, content_path_reported=False, size=size, total_size=total_size
+            )
 
     def test_a_torrent_without_metadata_holds_back_only_what_its_name_points_at(self) -> None:
         # It has no data yet, and qBittorrent reports no path for it: the client's guess is all there is.
@@ -479,7 +487,9 @@ class RetentionPassTests(unittest.TestCase):
     def test_a_link_loop_in_any_content_path_removes_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:
             os.symlink("loop", Path(tempdir, "loop"))
-            self._assert_nothing_removed_beside("loop", content_path=Path(tempdir, "loop", "show"))
+            self._assert_nothing_removed_beside(
+                "the content path of other cannot be followed: ", content_path=Path(tempdir, "loop", "show")
+            )
 
     @unittest.skipIf(os.geteuid() == 0, "root can look into every folder")
     def test_a_folder_the_cleaner_may_not_enter_removes_nothing(self) -> None:
@@ -515,17 +525,24 @@ class RetentionPassTests(unittest.TestCase):
         self.assertEqual(actions[0].size, 0)
 
     def test_a_removal_that_ends_in_a_bug_is_on_record_and_the_last_one(self) -> None:
-        client = FakeClient(removals={"b": KeyError("unexpected")})
-        outcomes, actions, errors, _logs = self._run(client, _torrent("a"), _torrent("b"), _torrent("c"))
-        self.assertEqual((outcomes, client.removed), ({"a": "removed", "b": "failed"}, ["a", "b"]))
-        self.assertTrue(actions[1].message.endswith(": KeyError; qBittorrent may have removed it"))
-        self.assertEqual(errors, ["Retention pass stopped with 1 of 3 torrents left: KeyError"])
+        for bug in _bugs():  # _run checks that no part of the text is on record or in the log
+            with self.subTest(bug=type(bug).__name__):
+                client = FakeClient(removals={"b": bug})
+                outcomes, actions, errors, logs = self._run(client, _torrent("a"), _torrent("b"), _torrent("c"))
+                self.assertEqual((outcomes, client.removed), ({"a": "removed", "b": "failed"}, ["a", "b"]))
+                name = type(bug).__name__
+                self.assertTrue(actions[1].message.endswith(f": {name}; qBittorrent may have removed it"))
+                self.assertEqual(errors, [f"Retention pass stopped with 1 of 3 torrents left: {name}"])
+                self.assertIn("in remove_torrent", logs[-2])  # where it was raised
 
     def test_a_bug_while_judging_removes_nothing(self) -> None:
-        client = FakeClient({"b": KeyError("unexpected")})
-        outcomes, _actions, errors, _logs = self._run(client, _torrent("a"), _torrent("b"))
-        self.assertEqual((outcomes, client.removed), ({}, []))
-        self.assertEqual(errors, ["Retention pass stopped with 2 of 2 torrents left: KeyError"])
+        for bug in _bugs():
+            with self.subTest(bug=type(bug).__name__):
+                client = FakeClient({"b": bug})
+                outcomes, _actions, errors, logs = self._run(client, _torrent("a"), _torrent("b"))
+                self.assertEqual((outcomes, client.removed), ({}, []))
+                self.assertEqual(errors, [f"Retention pass stopped with 2 of 2 torrents left: {type(bug).__name__}"])
+                self.assertIn("in fetch_trackers", logs[-2])
 
 
 if __name__ == "__main__":
