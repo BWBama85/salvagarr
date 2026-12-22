@@ -277,15 +277,20 @@ class RetentionPassTests(unittest.TestCase):
         self.assertEqual((outcomes, errors, client.removed), (dict.fromkeys("ab", "would_remove"), [], []))
 
     def test_a_met_obligation_is_removed_and_explained(self) -> None:
-        client = FakeClient({"b": _announce("tracker.torrentleech.org")})
-        torrents = _torrent("a"), _torrent("b", seeding_time=3600, ratio=1.0)
-        _outcomes, actions, errors, _logs = self._run(client, *torrents)
-        self.assertEqual((client.removed, errors), (["a", "b"], []))
+        strict = RetentionRule("Strict", frozenset({"strict.example"}), 3 * DAY, 2.0)
+        client = FakeClient(
+            {"b": _announce("tracker.torrentleech.org"), "c": _announce("darkpeers.org", "strict.example")}
+        )
+        torrents = _torrent("a"), _torrent("b", seeding_time=3600, ratio=1.0), _torrent("c", seeding_time=60, ratio=2.0)
+        _outcomes, actions, errors, _logs = self._run(client, *torrents, retention_rules=(*RULES, strict))
+        self.assertEqual((client.removed, errors), (["a", "b", "c"], []))
         self.assertEqual(actions, [
             ActionRecord(Path("/data/a"), "retention-remove", "removed", 1234,
                          "a: Darkpeers: seed time met (seeding_time=8553600, ratio=0.5)"),
             ActionRecord(Path("/data/b"), "retention-remove", "removed", 1234,
                          "b: TorrentLeech: ratio met (seeding_time=3600, ratio=1.0)"),
+            ActionRecord(Path("/data/c"), "retention-remove", "removed", 1234,
+                         "c: Strict: ratio met (seeding_time=60, ratio=2.0)"),
         ])
 
     def test_what_cannot_be_judged_is_refused_and_logged_with_its_reason(self) -> None:
