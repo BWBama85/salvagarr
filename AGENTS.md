@@ -4,15 +4,15 @@
 ## Baseline
 
 - Check: `python3 -m compileall -q src tests && python3 -m unittest discover -s tests`
-- Reviewers: codex, gemini
 - Versions: latest stable
 - Merge: auto
 - PR review: codex
 - Release: see `.claude/skills/release/SKILL.md`
+- Setup: 3
 
 ### Lessons
 
-<!-- One line per lesson, twenty at most. "Review:" lines are for the reviewers. -->
+<!-- One line per lesson, twenty at most, changed one line at a time and never merged; at twenty the least specific goes. A new line says when it applies and ends with where it came from, in brackets. "Review:" lines are for the reviewers. -->
 - Match a command name by its basename, with or without a leading directory, and on text with quotes, backslashes, empty and ANSI-C quotes removed as well as the raw text; test the full-path and each quoted spelling.
 - Resolve every executed script the way the shell will (expand variables, honour earlier `cd`, ignore the file suffix, let the interpreter decide its type) and refuse when it cannot be resolved; test relative-after-cd and suffix-less cases.
 - Treat every wrapper (sudo, env, xargs, timeout, find -exec, a shell or interpreter with -c) as hiding the real command: unwrap it fully, including option values, or refuse; test each wrapper with an option that takes a value.
