@@ -243,6 +243,16 @@ class RetentionCallTests(unittest.TestCase):
             [(0.5, 604800, 1234, 5678), (1, 0, 0, 0), (None,) * 4, (None,) * 4, (-1, -1, None, None)],
         )
 
+    def test_a_content_path_guessed_from_the_name_is_told_from_a_reported_one(self) -> None:
+        entry = {"hash": _HASH, "name": "shown name", "save_path": "/data", "progress": 1}
+        client, _fake = self._client(_json_reply([
+            {**entry, "content_path": "/data/real name"}, {**entry, "content_path": ""}, entry,
+        ]))
+        self.assertEqual(
+            [(str(t.content_path), t.content_path_reported) for t in client.fetch_torrents()],
+            [("/data/real name", True), ("/data/shown name", False), ("/data/shown name", False)],
+        )
+
     def test_the_full_announce_list_is_returned_for_one_hash(self) -> None:
         urls = ("** [DHT] **", "** [PeX] **", "** [LSD] **", f"https://a.example/{_PASSKEY}", "udp://b.example:1")
         client, fake = self._client(_json_reply([{"url": url, "status": 1, "tier": -1} for url in urls]))

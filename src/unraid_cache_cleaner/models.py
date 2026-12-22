@@ -46,6 +46,8 @@ class TorrentRecord:
     seeding_time: Optional[float] = None
     size: Optional[int] = None
     total_size: Optional[int] = None
+    # ``False`` when the reply gave no content path, and ``content_path`` is a guess from the name.
+    content_path_reported: bool = True
 
 
 @dataclass(frozen=True)
