@@ -6,13 +6,65 @@ on:
       - main
   pull_request:
 
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && github.workflow_ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  tested:
+    # On a push to the default branch: has this workflow already passed this exact tree, on the
+    # head of the pull request that merged it? Only a proven yes skips the suites.
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      skip: ${{ steps.find.outputs.skip }}
+    steps:
+      - id: find
+        continue-on-error: true
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN: ${{ github.run_id }}
+        run: |
+          skip=false
+          if tree=$(gh api "repos/$REPO/commits/$SHA" --jq .commit.tree.sha) && [ -n "$tree" ] &&
+             wf=$(gh api "repos/$REPO/actions/runs/$RUN" --jq .workflow_id) && [ -n "$wf" ] &&
+             prs=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '.[] | select(.merged_at != null) | "\(.head.sha) \(.base.sha // "")"'); then
+            while read -r head base; do
+              [ -n "$head" ] && [ -n "$base" ] || continue
+              [ "$(gh api "repos/$REPO/commits/$head" --jq .commit.tree.sha)" = "$tree" ] || continue
+              # A run tests the head merged into the base of its day. The base only moves on, so
+              # a head that holds the base it was merged into held every earlier one, and each run
+              # of it tested its tree. (A run's own record of its base is gone once it has merged.)
+              [ "$(gh api "repos/$REPO/compare/$base...$head" --jq .behind_by)" = 0 ] || continue
+              passed=$(gh api "repos/$REPO/actions/workflows/$wf/runs?event=pull_request&status=success&head_sha=$head" \
+                --jq '.workflow_runs[0].html_url // ""') || continue
+              [ -n "$passed" ] || continue
+              echo "The tree of $SHA is the tree of pull request head $head, which this workflow passed in $passed. The suites do not run again."
+              skip=true
+              break
+            done <<< "$prs"
+          fi
+          [ "$skip" = true ] || echo "No passed run of this workflow covers the tree of $SHA: the suites run in full."
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+
   test:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' }}
     # setup-python publishes no 3.9 build for Ubuntu 26.04 (ubuntu-latest); 24.04 still has one.
     runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
