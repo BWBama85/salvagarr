@@ -32,7 +32,7 @@ class ClaimResult:
 
 @dataclass(frozen=True)
 class TorrentRecord:
-    """Minimal torrent data needed for cleanup decisions."""
+    """Minimal torrent data needed for cleanup and seeding-retention decisions."""
 
     torrent_hash: str
     name: str
@@ -40,6 +40,12 @@ class TorrentRecord:
     save_path: Path
     content_path: Path
     progress: float = 0.0
+    # What seeding retention judges by (#113). ``None`` is a value the reply does not hold as a
+    # number: unknown, never zero. ``size`` counts the files selected for download, ``total_size`` all.
+    ratio: Optional[float] = None
+    seeding_time: Optional[float] = None
+    size: Optional[int] = None
+    total_size: Optional[int] = None
 
 
 @dataclass(frozen=True)
