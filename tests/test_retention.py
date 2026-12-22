@@ -92,8 +92,13 @@ class ObligationTests(unittest.TestCase):
         # tracker's ratio would still be a hit-and-run there.
         strict = RetentionRule("Strict", frozenset({"strict.example"}), 3 * DAY, 2.0)
         urls = _announce("darkpeers.org", "strict.example")
-        self.assertEqual(_judge(*urls, rules=(DARKPEERS, strict), ratio=1.5).status, NOT_YET)
-        self.assertEqual(_judge(*urls, rules=(DARKPEERS, strict), ratio=2.0).condition, BY_RATIO)
+        for rules in ((DARKPEERS, strict), (strict, DARKPEERS)):
+            with self.subTest(rules=[rule.name for rule in rules]):
+                self.assertEqual(_judge(*urls, rules=rules, ratio=1.5).status, NOT_YET)
+                met = _judge(*urls, rules=rules, ratio=2.0)
+                self.assertEqual((met.condition, met.rule), (BY_RATIO, "Strict"))
+                by_time = _judge(*urls, rules=rules, ratio=2.0, seeding_time=6 * DAY + BUFFER)
+                self.assertEqual((by_time.condition, by_time.rule), (BY_SEED_TIME, "Darkpeers"))
 
 
 class RefusalTests(unittest.TestCase):

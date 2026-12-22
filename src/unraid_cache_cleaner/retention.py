@@ -49,9 +49,9 @@ class RetentionRule:
 class RetentionVerdict:
     """The decision for one torrent, with the facts that explain it afterwards.
 
-    ``rule`` names the rule the torrent was judged by, ``None`` when none was resolved, and
-    ``reason`` says why a ``refused`` torrent was refused. No field ever holds an announce URL,
-    which carries the user's passkey.
+    ``rule`` names the rule that decided, ``None`` when none was resolved, and ``reason`` says why a
+    ``refused`` torrent was refused. No field ever holds an announce URL, which carries the user's
+    passkey.
     """
 
     status: str
@@ -114,10 +114,9 @@ def judge(
         if not _readable(value):
             return refuse(f"unreadable {name} ({value!r})", longest.name)
 
-    condition = BY_NONE
+    highest = max(owed, key=lambda rule: rule.min_ratio)
     if seeding_time >= longest.seed_seconds + seed_buffer_seconds:
-        condition = BY_SEED_TIME
-    elif ratio >= max(rule.min_ratio for rule in owed):
-        condition = BY_RATIO
-    status = NOT_YET if condition == BY_NONE else ELIGIBLE
-    return RetentionVerdict(status, longest.name, seeding_time, ratio, condition)
+        return RetentionVerdict(ELIGIBLE, longest.name, seeding_time, ratio, BY_SEED_TIME)
+    if ratio >= highest.min_ratio:
+        return RetentionVerdict(ELIGIBLE, highest.name, seeding_time, ratio, BY_RATIO)
+    return RetentionVerdict(NOT_YET, longest.name, seeding_time, ratio)
