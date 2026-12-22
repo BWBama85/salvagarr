@@ -25,7 +25,7 @@ Cut a versioned release of `unraid-cache-cleaner` end-to-end and surface the res
 
 ## Parse the invocation
 
-Resolve `$ARGUMENTS` up front so the goal gate (dry-run skip) and version compute below can consume the results. macOS bash 3.2-safe; the `setopt` guard makes the `$ARGUMENTS` word-split under zsh too (a no-op under bash, which splits natively):
+Resolve `$ARGUMENTS` up front so the version compute and the goal gate below can consume the results (the gate runs on a dry run too). macOS bash 3.2-safe; the `setopt` guard makes the `$ARGUMENTS` word-split under zsh too (a no-op under bash, which splits natively):
 
 ```bash
 setopt sh_word_split 2>/dev/null || true    # zsh: split $ARGUMENTS on spaces like bash
@@ -80,34 +80,6 @@ CI_CONCLUSION="$(gh run list --workflow=ci.yml --branch main --limit 20 \
 
 The tag-does-not-already-exist check lives in **Compute the version** below, because it needs `$VERSION` — but it still runs before anything mutating, so the zero-side-effects promise holds.
 
-Ensure the `release-blocker` label exists so the goal gate below can query it (idempotent — a pre-existing label makes this a harmless no-op):
-
-```bash
-gh label create release-blocker --color B60205 \
-  --description "Must land before the current release goal's milestone can be cut" 2>/dev/null || true
-```
-
-## Release-goal gate — before bumping anything
-
-Release goals are open milestones named for a version (`v1.2.0`), plus the **`release-blocker`** label (see `CLAUDE.md` → "Release goals"). The current goal is the open milestone with the lowest version above the last release tag, the same rule `/next` uses. Enforce it here so an abort has zero side effects:
-
-```bash
-LAST="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !seen++')"
-OPEN_MS="$(gh api --paginate 'repos/:owner/:repo/milestones?state=open&per_page=100' --jq '.[] | "\(.number) \(.title)"')" || { echo "ERROR: could not read the milestones — cut is blocked"; exit 1; }
-GOAL="$(printf '%s\n' "$OPEN_MS" | awk -v last="${LAST#v}" 'function gt(x, y, a, b, i) { split(x, a, "."); split(y, b, "."); for (i = 1; i <= 3; i++) if (a[i] + 0 != b[i] + 0) return a[i] + 0 > b[i] + 0; return 0 } $2 ~ /^v[0-9]+[.][0-9]+[.][0-9]+$/ { v = substr($2, 2); if (gt(v, last) && (best == "" || gt(best, v))) best = v } END { if (best != "") print "v" best }')"
-if [ -z "$GOAL" ]; then
-  echo "release goal: none (no open version milestone above ${LAST:-the first release})"
-else
-  BLOCKERS="$(gh issue list --milestone "$GOAL" --label release-blocker --state open --limit 200 --json number,title --jq '.[] | "#\(.number) \(.title)"')" || { echo "ERROR: could not read the release-blocker issues of $GOAL — cut is blocked"; exit 1; }
-  if [ -n "$BLOCKERS" ]; then
-    echo "ERROR: open release-blocker issues in $GOAL — cut is blocked:"; echo "$BLOCKERS"; exit 1
-  fi
-  echo "release goal: $GOAL, no open release-blocker"
-fi
-```
-
-The gate **hard-fails** (`exit 1`) when any blocker is open, and when it cannot read the milestones or the blockers. A `gh` call that fails or prints nothing could otherwise be walked past unnoticed, defeating the zero-side-effect abort. Those issues are declared must-land-before-release: finish them, drop the `release-blocker` label, or move them out of the goal's milestone before cutting. There is no override flag, because a release is deliberate and interactive. The sole exception is the owner explicitly saying "release anyway" **in-session**, in which case skip this gate and continue. A `--dry-run` runs this gate too, so a blocked release shows as blocked before anything is written.
-
 ## Compute the version
 
 Uses `LEVEL` / `EXPLICIT_VERSION` from **Parse the invocation**. `--version vX.Y.Z` overrides the bump level; otherwise bump the newest tag (or `v1.0.0` on the first cut). The tag-existence guard runs here, once `$VERSION` is known but still before any file is touched.
@@ -142,6 +114,34 @@ echo "target: $VERSION"
 # Tag must not already exist — locally or on origin.
 git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null && { echo "ERROR: tag $VERSION already exists locally"; exit 1; }
 git ls-remote --exit-code --tags origin "$VERSION" >/dev/null 2>&1 && { echo "ERROR: tag $VERSION already exists on origin"; exit 1; }
+```
+
+## Release-goal gate — before bumping anything
+
+Release goals are open milestones named exactly for a version (`v1.2.0`), plus the **`release-blocker`** label (see `CLAUDE.md` → "Release goals"). The current goal is the open milestone with the lowest version above the last release tag, the same rule `/next` uses. The gate checks that goal, and also every goal above the last release up to `$VERSION`, since the roll below closes those as shipped. It makes no write, so an abort has zero side effects:
+
+```bash
+OPEN_MS="$(gh api --paginate 'repos/:owner/:repo/milestones?state=open&per_page=100' --jq '.[] | select(.title | test("^v[0-9]+[.][0-9]+[.][0-9]+$")) | "\(.number) \(.title)"')" || { echo "ERROR: could not read the milestones — cut is blocked"; exit 1; }
+GOALS="$(printf '%s\n' "$OPEN_MS" | awk -v last="${LATEST#v}" -v ver="${VERSION#v}" 'function gt(x, y, a, b, i) { split(x, a, "."); split(y, b, "."); for (i = 1; i <= 3; i++) if (a[i] + 0 != b[i] + 0) return a[i] + 0 > b[i] + 0; return 0 } NF == 2 && $2 ~ /^v[0-9]+[.][0-9]+[.][0-9]+$/ { v = substr($2, 2); if (!gt(v, last)) next; if (!gt(v, ver)) print $2; if (best == "" || gt(best, v)) best = v } END { if (best != "") print "v" best }' | awk '!seen[$0]++')"
+if [ -z "$GOALS" ]; then
+  echo "release goals: none (no open version milestone above ${LATEST:-the first release})"
+else
+  for goal in $(printf '%s\n' "$GOALS"); do
+    BLOCKERS="$(gh issue list --milestone "$goal" --label release-blocker --state open --limit 200 --json number,title --jq '.[] | "#\(.number) \(.title)"')" || { echo "ERROR: could not read the release-blocker issues of $goal — cut is blocked"; exit 1; }
+    if [ -n "$BLOCKERS" ]; then
+      echo "ERROR: open release-blocker issues in $goal — cut is blocked:"; echo "$BLOCKERS"; exit 1
+    fi
+  done
+  echo "release goals checked: $(printf '%s\n' "$GOALS" | xargs) — no open release-blocker"
+fi
+```
+
+The gate **hard-fails** (`exit 1`) when any blocker is open, and when it cannot read the milestones or the blockers. A `gh` call that fails or prints nothing could otherwise be walked past unnoticed, defeating the zero-side-effect abort. Those issues are declared must-land-before-release: finish them, drop the `release-blocker` label, or move them out of the goal's milestone before cutting. There is no override flag, because a release is deliberate and interactive. The sole exception is the owner explicitly saying "release anyway" **in-session**, in which case skip this gate and continue. A `--dry-run` runs this gate too, so a blocked release shows as blocked before anything is written.
+
+Once the gate has passed, and not on a dry run, make sure the `release-blocker` label exists for the issues that will be filed against the next goal (idempotent: an existing label makes this a no-op). The gate itself needs no label: a label nobody has created lists no issues.
+
+```bash
+[ "$DRY_RUN" = 1 ] || gh label create release-blocker --color B60205 --description "Must land before the current release goal's milestone can be cut" 2>/dev/null || true
 ```
 
 ## CHANGELOG.md — authored by default, or `--auto-changelog`
@@ -267,23 +267,36 @@ fi
 
 ## Roll the release milestone — best-effort, after the tag is pushed
 
-The tag is the source of truth; a milestone hiccup must never fail a release that already shipped. Every open version milestone at or below `$VERSION` has shipped, so it is closed. Its open issues move to the next goal: the open milestone with the lowest version above `$VERSION`, or, where there is none, a new one for the next minor version:
+The tag is the source of truth; a milestone hiccup must never fail a release that already shipped. Every open milestone named exactly for a version at or below `$VERSION` has shipped, so it is closed. Its open issues move first, to the next goal: the open milestone with the lowest version above `$VERSION`, or, where there is none, a new one for the next minor version. A milestone whose issues cannot all be moved stays open and is named in a `WARNING`, so nothing is stranded in a closed milestone; move them by hand and close it.
 
 ```bash
-if OPEN_MS="$(gh api --paginate 'repos/:owner/:repo/milestones?state=open&per_page=100' --jq '.[] | "\(.number) \(.title)"')"; then
-  SHIPPED="$(printf '%s\n' "$OPEN_MS" | awk -v ver="${VERSION#v}" 'function gt(x, y, a, b, i) { split(x, a, "."); split(y, b, "."); for (i = 1; i <= 3; i++) if (a[i] + 0 != b[i] + 0) return a[i] + 0 > b[i] + 0; return 0 } $2 ~ /^v[0-9]+[.][0-9]+[.][0-9]+$/ { if (!gt(substr($2, 2), ver)) print $1 ":" $2 }')"
-  NEXT_GOAL="$(printf '%s\n' "$OPEN_MS" | awk -v last="${VERSION#v}" 'function gt(x, y, a, b, i) { split(x, a, "."); split(y, b, "."); for (i = 1; i <= 3; i++) if (a[i] + 0 != b[i] + 0) return a[i] + 0 > b[i] + 0; return 0 } $2 ~ /^v[0-9]+[.][0-9]+[.][0-9]+$/ { v = substr($2, 2); if (gt(v, last) && (best == "" || gt(best, v))) best = v } END { if (best != "") print "v" best }')"
+if OPEN_MS="$(gh api --paginate 'repos/:owner/:repo/milestones?state=open&per_page=100' --jq '.[] | select(.title | test("^v[0-9]+[.][0-9]+[.][0-9]+$")) | "\(.number) \(.title)"')"; then
+  SHIPPED="$(printf '%s\n' "$OPEN_MS" | awk -v ver="${VERSION#v}" 'function gt(x, y, a, b, i) { split(x, a, "."); split(y, b, "."); for (i = 1; i <= 3; i++) if (a[i] + 0 != b[i] + 0) return a[i] + 0 > b[i] + 0; return 0 } NF == 2 && $2 ~ /^v[0-9]+[.][0-9]+[.][0-9]+$/ { if (!gt(substr($2, 2), ver)) print $1 ":" $2 }')"
+  NEXT_GOAL="$(printf '%s\n' "$OPEN_MS" | awk -v last="${VERSION#v}" 'function gt(x, y, a, b, i) { split(x, a, "."); split(y, b, "."); for (i = 1; i <= 3; i++) if (a[i] + 0 != b[i] + 0) return a[i] + 0 > b[i] + 0; return 0 } NF == 2 && $2 ~ /^v[0-9]+[.][0-9]+[.][0-9]+$/ { v = substr($2, 2); if (gt(v, last) && (best == "" || gt(best, v))) best = v } END { if (best != "") print "v" best }')"
   if [ -n "$SHIPPED" ] && [ -z "$NEXT_GOAL" ]; then
     NEXT_GOAL="$(printf '%s\n' "${VERSION#v}" | awk -F. '{print "v" $1 "." ($2 + 1) ".0"}')"
-    gh api repos/:owner/:repo/milestones -f title="$NEXT_GOAL" -f state=open >/dev/null
+    gh api repos/:owner/:repo/milestones -f title="$NEXT_GOAL" -f state=open >/dev/null || { echo "WARNING: could not create the milestone $NEXT_GOAL"; NEXT_GOAL=""; }
   fi
+  CLOSED=""
   for pair in $(printf '%s\n' "$SHIPPED"); do
-    for n in $(gh issue list --milestone "${pair#*:}" --state open --limit 200 --json number --jq '.[].number'); do
-      gh issue edit "$n" --milestone "$NEXT_GOAL"
+    title="${pair#*:}"
+    left="it still had open issues after 20 rounds of 100"
+    for round in $(seq 1 20); do
+      NUMS="$(gh issue list --milestone "$title" --state open --limit 100 --json number --jq '.[].number')" || { left="its open issues could not be listed"; break; }
+      if [ -z "$NUMS" ]; then left=""; break; fi
+      if [ -z "$NEXT_GOAL" ]; then left="there is no next goal to move its open issues to"; break; fi
+      moved=1
+      for n in $(printf '%s\n' "$NUMS"); do
+        gh issue edit "$n" --milestone "$NEXT_GOAL" >/dev/null || { moved=0; left="#$n could not be moved to $NEXT_GOAL"; }
+      done
+      [ "$moved" = 1 ] || break
     done
-    gh api --method PATCH "repos/:owner/:repo/milestones/${pair%%:*}" -f state=closed >/dev/null
+    if [ -n "$left" ]; then echo "WARNING: $title left open: $left"; continue; fi
+    if gh api --method PATCH "repos/:owner/:repo/milestones/${pair%%:*}" -f state=closed >/dev/null; then CLOSED="$CLOSED $title"; else echo "WARNING: $title could not be closed"; fi
   done
-  echo "milestones closed: $(printf '%s\n' "$SHIPPED" | awk -F: 'NF {print $2}' | xargs) — next goal: ${NEXT_GOAL:-unchanged}"
+  echo "milestones closed:${CLOSED:- none} — next goal: ${NEXT_GOAL:-none}"
+else
+  echo "WARNING: could not read the milestones; none were closed"
 fi
 ```
 
@@ -301,7 +314,7 @@ Skip this entirely on a `--dry-run`.
 /release --dry-run minor
 ```
 
-Runs preflight and the goal gate (a blocked release stops here too), computes the version, writes the CHANGELOG section and the version bumps, then **stops** — nothing is committed, tagged, pushed, or released. Inspect `git diff`, then `git checkout -- .` to discard, or re-run without `--dry-run` to ship.
+Runs preflight, computes the version, runs the goal gate (a blocked release stops here too), writes the CHANGELOG section and the version bumps, then **stops** — nothing is committed, tagged, pushed, or released. Inspect `git diff`, then `git checkout -- .` to discard, or re-run without `--dry-run` to ship.
 
 ## Failure surface
 
