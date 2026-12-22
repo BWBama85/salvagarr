@@ -8,6 +8,7 @@
 - Merge: auto
 - PR review: codex
 - Release: see `.claude/skills/release/SKILL.md`
+- Issues: planned
 - Setup: 3
 
 ### Lessons
