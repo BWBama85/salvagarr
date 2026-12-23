@@ -154,7 +154,7 @@ class NavShellTests(unittest.TestCase):
     def test_every_registered_page_marks_itself_active(self) -> None:
         registered = [entry.path for entry in NAV_ENTRIES]
         self.assertEqual(
-            registered, ["/duplicates", "/actions", "/actions/rescan", "/cleanup", "/extraction", "/logs"]
+            registered, ["/", "/duplicates", "/actions", "/actions/rescan", "/cleanup", "/extraction", "/logs"]
         )
         auth = {"X-Action-Token": "tok"}
         operations = OperationsViewer(extract_enabled=True, log_buffer=RingBufferHandler(10))
@@ -174,7 +174,7 @@ class NavShellTests(unittest.TestCase):
         with _serve_viewer(
             viewer, reclaim_service=service, rescan_service=self._rescan(), report_auth=True, history_auth=True
         ) as base:
-            for path in ("/duplicates", "/actions", "/actions/rescan"):
+            for path in ("/", "/duplicates", "/actions", "/actions/rescan"):
                 status, body = _fetch(base + path)
                 with self.subTest(path=path):
                     self.assertEqual(status, 403)
@@ -194,7 +194,7 @@ class NavShellTests(unittest.TestCase):
                 self.assertEqual(status, 403)
                 self.assertEqual(_active(body.decode("utf-8")), [active])
         self.assertEqual(cross[0], 403)
-        self.assertEqual([href for href, _ in _nav_links(cross[1].decode("utf-8"))], ["/duplicates", "/actions", "/actions/rescan"])
+        self.assertEqual([href for href, _ in _nav_links(cross[1].decode("utf-8"))], ["/", "/duplicates", "/actions", "/actions/rescan"])
 
     def test_every_link_back_to_the_report_names_its_address(self) -> None:
         # #169: the report left "/", which stays the home page and the brand's link.
@@ -290,27 +290,27 @@ class NavShellTests(unittest.TestCase):
 
     def test_direct_viewer_calls_derive_nav_from_their_own_wiring(self) -> None:
         viewer = DuplicateReportViewer(lambda: None, action_history=lambda: [], rescan_enabled=True)
-        expected = ["/duplicates", "/actions", "/actions/rescan"]
+        expected = ["/", "/duplicates", "/actions", "/actions/rescan"]
         self.assertEqual([href for href, _ in _nav_links(viewer.render_html())], expected)
         self.assertEqual(_active(viewer.render_actions_html()), ["/actions"])
         plain = DuplicateReportViewer(lambda: None)
-        self.assertEqual([href for href, _ in _nav_links(plain.render_html())], ["/duplicates"])
+        self.assertEqual([href for href, _ in _nav_links(plain.render_html())], ["/", "/duplicates"])
 
     def test_show_history_link_keyword_still_supported(self) -> None:
         html = render_report_html(None, show_history_link=True)
-        self.assertEqual([href for href, _ in _nav_links(html)], ["/duplicates", "/actions"])
+        self.assertEqual([href for href, _ in _nav_links(html)], ["/", "/duplicates", "/actions"])
 
     def test_false_predicate_hides_entry_but_not_route(self) -> None:
         with self._full_server(rescan=False) as base:
             _, body = _fetch(base + "/duplicates")
             status, _ = _fetch(base + "/actions/rescan", {"X-Action-Token": "tok"})
-        self.assertEqual([href for href, _ in _nav_links(body.decode("utf-8"))], ["/duplicates", "/actions"])
+        self.assertEqual([href for href, _ in _nav_links(body.decode("utf-8"))], ["/", "/duplicates", "/actions"])
         self.assertEqual(status, 404)  # unchanged: no rescan service is a 404, nav or not
 
-    def test_plain_viewer_shows_only_duplicates(self) -> None:
+    def test_plain_viewer_shows_only_the_dashboard_and_duplicates(self) -> None:
         with _serve_viewer(DuplicateReportViewer(lambda: None)) as base:
             _, body = _fetch(base + "/duplicates")
-        self.assertEqual(_nav_links(body.decode("utf-8")), [("/duplicates", ' aria-current="page"')])
+        self.assertEqual(_nav_links(body.decode("utf-8")), [("/", ""), ("/duplicates", ' aria-current="page"')])
 
     def test_rejected_host_page_lists_no_pages(self) -> None:
         with _serve_viewer(DuplicateReportViewer(lambda: None, action_history=lambda: [])) as base:
@@ -320,7 +320,8 @@ class NavShellTests(unittest.TestCase):
 
     def test_pure_renderers_default_to_base_nav(self) -> None:
         self.assertEqual(_active(render_report_html(None)), ["/duplicates"])
-        self.assertEqual(_nav_links(render_actions_html(None)), [("/duplicates", "")])
+        self.assertEqual(_nav_links(render_actions_html(None)), [("/", ""), ("/duplicates", "")])
+        self.assertRegex(render_actions_html(None), r'<a href="/">Dashboard</a>.*<a href="/duplicates">Duplicates</a>')
 
 
 # --------------------------------------------------------------------------- #

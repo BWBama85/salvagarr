@@ -120,7 +120,7 @@ A package (#115), so a new page is a module plus one route-table entry:
 | `dashboard.py` | `dashboard_payload`: the overview (#120), gathered from the cleanup payload, the report API, the reclaim history and the health verdict. It measures nothing itself. Its eligible files are those eligible now, while the Cleanup page's tile is the last run's count; its pending extractions are the archives the last cycle deferred, while the Extraction page also counts those removed since |
 | `layout.py` | The shell (`_page`): design-token CSS, sidebar/top-bar nav, footers; `NavEntry`/`NavState` |
 | `components.py` | Escaping, `_fmt_bytes` + its JS twin `JS_FORMAT_BYTES`, tiles, stat lines, demoted paths |
-| `pages/` | One module per page — `duplicates` (report + reclaim flow), `actions` (history), `rescan`, `cleanup`, `extraction`, `logs` each export a renderer, `PATH`, and `NAV` entry; `unlock` holds the locked pages and unlock form, which have no nav entry of their own |
+| `pages/` | One module per page — `dashboard` (the home page, drawn from that payload alone), `duplicates` (report + reclaim flow), `actions` (history), `rescan`, `cleanup`, `extraction`, `logs` each export a renderer, `PATH`, and `NAV` entry; `unlock` holds the locked pages and unlock form, which have no nav entry of their own |
 
 Adding a page is a page module plus one `_GET_ROUTES` entry whose `nav` is the module's
 `NAV`. Each `NAV` entry carries an enabled-predicate over `NavState` (is the history
@@ -135,13 +135,13 @@ The project's **first inbound listener** — every other surface is an outbound
 client. A stdlib `ThreadingHTTPServer` + `BaseHTTPRequestHandler` (no
 Flask/FastAPI, per the stdlib-only rule) that serves the on-disk
 `plex_duplicate_report_path` snapshot as a browsable HTML page (`/duplicates`) and a JSON
-API (`/api/report`), plus a `/healthz` liveness route, the health verdict
+API (`/api/report`), plus the dashboard over all of it (`/`, `/api/dashboard`), a `/healthz` liveness route, the health verdict
 (`/api/health`, ungated as `/healthz` is, since it names no path), and a read-only
 action-history view (`/actions` + `/api/actions`). The GET path is rigorously
 read-only: it constructs **no** Plex/`*arr`/qBittorrent client and never
 regenerates the report — a page load only reads a file the `plex-duplicates`
 subcommand (or a cron) already wrote, so it can never fan out to Plex. The GETs that
-touch SQLite (the history view, `/cleanup`, `/extraction`, `/api/dashboard`, `/api/health` when
+touch SQLite (the history view, `/cleanup`, `/extraction`, the dashboard, `/api/health` when
 `EXTRACT_ENABLED=true`, and the Extraction nav check on every page when it is `false`) are SELECTs over
 long-lived connections opened `mode=ro` with `PRAGMA query_only` (opened once, reused,
 never creating or migrating the DB, each read one transaction so related tables come
@@ -158,14 +158,15 @@ token/service is available (denied to everyone, with a startup warning). The **r
 surface (`/duplicates` + `/api/report`) has the same opt-in gate under
 `WEB_ACTION_REPORT_AUTH=true` (#85), evaluated in the same `_resolve` choke point (so GET
 and HEAD share it) *before* the viewer reads the report provider, and independent of the
-history gate — set both to gate the whole read surface. Because `/duplicates` is the page a browser
-unlocks through, gating it exposes a no-JS unlock entry point: the 403 page carries a bare
-token form posting to `POST /actions/unlock`, which validates the token via
+history gate — set both to gate the whole read surface. Because a browser has to
+unlock somewhere, each gated page is a no-JS unlock entry point: with actions enabled and a
+token set, its 403 carries a bare token form (without them it says that unlocking is unavailable)
+posting to `POST /actions/unlock`, which validates the token via
 `ReclaimService.authorized` (never reading the report), mints the `ucc_session`, and
 `303`-redirects back (`next` is restricted to an allow-list of the gated pages, never an open
 redirect). The operations pages `/cleanup`, `/extraction`, `/logs` and their `/api/*` twins sit
 behind the same report gate: they expose download paths and log lines, the report's exposure class, and with seeding retention also
-torrent names, rule names, and the announce hosts no rule lists. So does `/api/dashboard`, which also
+torrent names, rule names, and the announce hosts no rule lists. So does the dashboard, which also
 asks the history gate before it reads the reclaim rows, and leaves them out when that refuses. Every dynamic response also carries `Cache-Control: no-store` so a shared proxy
 cannot replay a cookie-authorized report to an unauthenticated client. The
 rendering functions are pure over the report dict, and the report is supplied by
@@ -254,7 +255,7 @@ matching `Origin`/`Referer` (a cross-site form POST is refused even without
 `WEB_ALLOWED_ORIGINS` allow-list covers a TLS-terminating reverse proxy;
 independently, a `Host`-header allow-list (#67) refuses an unrecognized *hostname* on
 every route before it routes — the DNS-rebinding defense that scopes even the
-unauthenticated read surface (`/duplicates`, `/api/report`, `/actions`) — while always accepting
+unauthenticated read surface (`/`, `/duplicates`, `/api/report`, `/actions`) — while always accepting
 IP-literal/`localhost` hosts (config-free direct-LAN-by-IP) and the hostnames of
 `WEB_ALLOWED_HOSTS` + `WEB_ALLOWED_ORIGINS` (`X-Forwarded-*` is never trusted); targets
 are resolved only against a *fresh* server-side report snapshot
@@ -338,7 +339,7 @@ A failed cycle leaves the process running, so whether cycles succeed is told fro
 
 ## Current Scope
 
-This version focuses on safe orphan cleanup for qBittorrent download/cache paths, with opt-in RAR extraction and seeding retention in the same cycle. It ships a web viewer for the Plex duplicate report (`web/`) and an opt-in, fail-closed action layer to reclaim duplicates from the browser (`web_actions.py`, `WEB_ENABLE_ACTIONS=true`), but does not yet:
+This version focuses on safe orphan cleanup for qBittorrent download/cache paths, with opt-in RAR extraction and seeding retention in the same cycle. It ships a web UI (`web/`: the dashboard, the Plex duplicate report, and pages for cleanup, extraction and logs) and an opt-in, fail-closed action layer to reclaim duplicates from the browser (`web_actions.py`, `WEB_ENABLE_ACTIONS=true`), but does not yet:
 
 - subscribe to qBittorrent push events
 - trigger a Plex *library* rescan from the web UI (the authorized `Regenerate report` action rebuilds this tool's duplicate report, not Plex's library)

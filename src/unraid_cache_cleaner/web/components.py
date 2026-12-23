@@ -51,7 +51,7 @@ def _fmt_bytes(num_bytes: object) -> str:
 
     try:
         value = float(num_bytes)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return "?"
     if not math.isfinite(value):
         return "?"
