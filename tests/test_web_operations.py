@@ -28,7 +28,12 @@ from unraid_cache_cleaner.state import (  # noqa: E402
     ExtractionLedgerReader,
     StateStore,
 )
-from unraid_cache_cleaner.web import DuplicateReportServer, DuplicateReportViewer, OperationsViewer  # noqa: E402
+from unraid_cache_cleaner.web import (  # noqa: E402
+    DuplicateReportServer,
+    DuplicateReportViewer,
+    OperationsViewer,
+    file_report_provider,
+)
 from unraid_cache_cleaner.web.operations import RunReportReader  # noqa: E402
 
 import test_extractor as tx  # noqa: E402
@@ -680,6 +685,15 @@ class AtomicReportWriterTests(_Tmp):
             writer.join(0.3)
             self.assertTrue(writer.is_alive(), "the waiting writer must stay blocked: no reader was opened")
             self.assertEqual(fifo.read_text(), '{"n": 1}')  # its intended consumer still gets the data
+
+    def test_the_plex_report_provider_skips_a_fifo_without_blocking_or_reading_it(self) -> None:
+        fifo = self.dir / "plex-duplicates.json"
+        os.mkfifo(fifo)
+        with _fifo_writer(fifo, '{"n": 1}') as writer:
+            self.assertIsNone(file_report_provider(fifo)())
+            writer.join(0.3)
+            self.assertTrue(writer.is_alive(), "the waiting writer must stay blocked: no reader was opened")
+            self.assertEqual(fifo.read_text(), '{"n": 1}')
 
     def test_a_malformed_target_with_a_bad_host_still_gets_the_host_refusal(self) -> None:
         import socket
