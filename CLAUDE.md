@@ -76,7 +76,7 @@ Work runs on the installed baseline (v4), whose block is in `AGENTS.md`:
 
 Hook wired in `.claude/settings.json`:
 
-- **`.claude/scripts/no-delete-guard.py`** (`PreToolUse`, `Bash`) — denies deletions that break the Deletion rule in `AGENTS.md`; fails closed.
+- **`.claude/scripts/no-delete-guard.py`** (`PreToolUse`, `Bash`) — denies deletions that break the Deletion rule in `AGENTS.md`, and commands it cannot evaluate. Pi runs the same guard through `.pi/extensions/no-delete-guard.js`.
 
 Release procedure:
 
