@@ -47,7 +47,7 @@ def visible_nav(entries: Sequence[NavEntry], state: NavState) -> Tuple[Tuple[str
 
 #: The nav a renderer falls back to when called without one (pure-function callers
 #: and tests): only the always-present report page.
-BASE_NAV: Tuple[Tuple[str, str], ...] = (("Duplicates", "/"),)
+BASE_NAV: Tuple[Tuple[str, str], ...] = (("Duplicates", "/duplicates"),)
 
 BRAND = "unraid-cache-cleaner"
 

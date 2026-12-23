@@ -7,6 +7,7 @@ from typing import List, Optional
 from ...web_rescan import RESCAN_ALREADY_RUNNING, RESCAN_STARTED, RESULT_FAILED, RESULT_SKIPPED, RescanStatus
 from ..components import _esc, _js_literal, _utc_stamp
 from ..layout import NavEntry, NavItems, _ACTION_FOOTER, _page
+from .duplicates import PATH as REPORT_PATH
 
 PATH = "/actions/rescan"
 NAV = NavEntry(
@@ -50,7 +51,7 @@ _RESCAN_POLL_HINT_ID = "rescan-poll-hint"
 #: ``<meta http-equiv="refresh">`` fallback: while a run is in flight it silently GETs
 #: ``/api/rescan`` (same-origin, carrying the unlock-session cookie) every
 #: :data:`_RESCAN_POLL_SECONDS`; when the run leaves ``running`` it navigates to the
-#: report (``/``) on success or back to the status page (which then shows the failed/
+#: report (``/duplicates``) on success or back to the status page (which then shows the failed/
 #: skipped result block) — so the operator lands on fresh data without a manual reload
 #: and without the full-page meta-refresh.
 #:
@@ -102,7 +103,7 @@ _RESCAN_POLL_SCRIPT = (
     "stop();"
     "if(!s){fail();return;}"
     "if(s.running){fails=0;hint('');setTimeout(poll,ms);return;}"
-    "window.location.assign(s.last_status==='succeeded'?'/':'/actions/rescan');"
+    "window.location.assign(s.last_status==='succeeded'?'" + REPORT_PATH + "':'/actions/rescan');"
     "}).catch(function(){stop();fail();});};"
     "setTimeout(poll,ms);"
     "})();"
@@ -118,7 +119,7 @@ def render_rescan_unavailable_html(*, nav: Optional[NavItems] = None) -> str:
         "<h1>Report regeneration unavailable</h1>"
         '<div class="warn">This server cannot regenerate the duplicate report: '
         "set <code>PLEX_URL</code> and <code>PLEX_TOKEN</code> so it can query Plex.</div>"
-        '<p class="sub"><a href="/">&larr; Back to the report</a></p>'
+        f'<p class="sub"><a href="{REPORT_PATH}">&larr; Back to the report</a></p>'
     )
     return _page(
         "Report regeneration unavailable", body, footer_note=_ACTION_FOOTER, nav=nav, active=PATH
@@ -179,7 +180,7 @@ def render_rescan_status_html(
         )
     else:
         parts.append(_rescan_result_block(status))
-    parts.append('<p class="nav"><a href="/">&larr; Back to the report</a></p>')
+    parts.append(f'<p class="nav"><a href="{REPORT_PATH}">&larr; Back to the report</a></p>')
     if running and script_nonce:
         parts.append(f'<script nonce="{_esc(script_nonce)}">{_RESCAN_POLL_SCRIPT}</script>')
     return _page(

@@ -1743,7 +1743,7 @@ class CsrfHardeningHttpTests(unittest.TestCase):
             status, _ = _post(
                 base + "/actions/reclaim",
                 form,
-                {"Content-Type": "application/x-www-form-urlencoded", "Referer": base + "/"},
+                {"Content-Type": "application/x-www-form-urlencoded", "Referer": base + "/duplicates"},
             )
         self.assertEqual(status, 200)
 
@@ -1822,7 +1822,7 @@ class CsrfHardeningHttpTests(unittest.TestCase):
         payload = _untracked_payload()
         service = _service(payload)
         with _serve(payload, service) as base:
-            with urllib.request.urlopen(base + "/", timeout=5) as resp:
+            with urllib.request.urlopen(base + "/duplicates", timeout=5) as resp:
                 self.assertEqual(resp.headers.get("Referrer-Policy"), "same-origin")
 
 
@@ -1831,7 +1831,7 @@ class ActionFormRenderTests(unittest.TestCase):
         payload = _untracked_payload()
         service = _service(payload)
         with _serve(payload, service) as base:
-            with urllib.request.urlopen(base + "/", timeout=5) as resp:
+            with urllib.request.urlopen(base + "/duplicates", timeout=5) as resp:
                 headers = resp.headers
                 html = resp.read().decode("utf-8")
         # The report form now posts to the confirmation step (#62), not straight to
@@ -1845,7 +1845,7 @@ class ActionFormRenderTests(unittest.TestCase):
         payload = _untracked_payload()
         service = _service(payload, config=_config(web_actions_enabled=False))
         with _serve(payload, service) as base:
-            with urllib.request.urlopen(base + "/", timeout=5) as resp:
+            with urllib.request.urlopen(base + "/duplicates", timeout=5) as resp:
                 headers = resp.headers
                 html = resp.read().decode("utf-8")
         self.assertNotIn("/actions/reclaim", html)
@@ -2575,7 +2575,7 @@ class HistoryAuthTests(unittest.TestCase):
     def test_report_and_api_report_stay_open(self) -> None:
         # #82 gates only the history views; the report surface is unchanged.
         with _serve_history() as (base, _, _):
-            self.assertEqual(_get_h(base + "/")[0], 200)
+            self.assertEqual(_get_h(base + "/duplicates")[0], 200)
             self.assertEqual(_get_h(base + "/api/report")[0], 200)
 
     def test_empty_token_denies_everyone_failclosed(self) -> None:
@@ -2617,13 +2617,13 @@ def _action_row_dict(**overrides) -> dict:
 
 
 # --------------------------------------------------------------------------- #
-# #85 — opt-in auth for the report read surface (/ + /index.html + /api/report) #
+# #85 — opt-in auth for the report read surface (/duplicates + /api/report)     #
 # --------------------------------------------------------------------------- #
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """A redirect handler that never follows — so a test can assert the ``303`` the
     unlock endpoint returns (status, ``Location``, ``Set-Cookie``) instead of urllib
-    silently chasing it to ``/``."""
+    silently chasing it."""
 
     def redirect_request(self, *args, **kwargs):  # noqa: D401
         return None
@@ -2695,18 +2695,32 @@ class ReportAuthTests(unittest.TestCase):
 
     def test_default_off_leaves_report_lan_readable(self) -> None:
         with _serve_report(report_auth=False) as (base, _, _):
-            self.assertEqual(_get_h(base + "/")[0], 200)
+            self.assertEqual(_get_h(base + "/duplicates")[0], 200)
             self.assertEqual(_get_h(base + "/index.html")[0], 200)
             self.assertEqual(_get_h(base + "/api/report")[0], 200)
 
     def test_html_requires_credential_and_offers_unlock_form(self) -> None:
         with _serve_report() as (base, _, prov):
-            status, headers, body = _get_h(base + "/")
+            status, headers, body = _get_h(base + "/duplicates")
         self.assertEqual(status, 403)
         self.assertEqual(headers.get("Content-Type"), "text/html; charset=utf-8")
         self.assertIn(b"Report locked", body)
         self.assertIn(b'action="/actions/unlock"', body)  # the no-JS unlock entry point
         self.assertFalse(prov.called)  # denied before the report provider is read
+
+    def test_the_old_addresses_only_name_the_new_one(self) -> None:
+        # #169: a redirect tells nobody anything, so it asks for no credential and reads nothing.
+        with _serve_report() as (base, _, prov):
+            for path, code in (("/", 302), ("/index.html", 301)):
+                for method in ("GET", "HEAD"):
+                    with self.subTest(path=path, method=method):
+                        with self.assertRaises(urllib.error.HTTPError) as caught:
+                            _NO_REDIRECT_OPENER.open(urllib.request.Request(base + path, method=method), timeout=5)
+                        with caught.exception as answer:
+                            self.assertEqual((answer.code, answer.read()), (code, b""))
+                            self.assertEqual(answer.headers.get("Location"), "/duplicates")
+                            self.assertEqual(answer.headers.get("Cache-Control"), "no-store")
+        self.assertFalse(prov.called)
 
     def test_index_html_alias_is_gated(self) -> None:
         with _serve_report() as (base, _, prov):
@@ -2735,7 +2749,7 @@ class ReportAuthTests(unittest.TestCase):
 
     def test_session_cookie_authorizes_html(self) -> None:
         with _serve_report() as (base, service, _):
-            status, _, body = _get_h(base + "/", _cookie(service.mint_session()))
+            status, _, body = _get_h(base + "/duplicates", _cookie(service.mint_session()))
         self.assertEqual(status, 200)
         self.assertIn(b"Plex duplicate report", body)
 
@@ -2748,12 +2762,12 @@ class ReportAuthTests(unittest.TestCase):
         # report is gated — the two options are independent (#85).
         with _serve_report() as (base, _, _):
             self.assertEqual(_get_h(base + "/actions")[0], 200)
-            self.assertEqual(_get_h(base + "/")[0], 403)
+            self.assertEqual(_get_h(base + "/duplicates")[0], 403)
 
     def test_head_parity_with_get(self) -> None:
         with _serve_report() as (base, service, _):
-            self.assertEqual(_head_status(base + "/")[0], 403)
-            status, body = _head_status(base + "/", _cookie(service.mint_session()))
+            self.assertEqual(_head_status(base + "/duplicates")[0], 403)
+            status, body = _head_status(base + "/duplicates", _cookie(service.mint_session()))
             self.assertEqual(status, 200)
             self.assertEqual(body, b"")
 
@@ -2761,14 +2775,14 @@ class ReportAuthTests(unittest.TestCase):
         # Gate on but no WEB_ACTION_TOKEN: nothing can authenticate, so the report is
         # denied and the locked page reports unlocking is unavailable.
         with _serve_report(token="") as (base, _, prov):
-            status, _, body = _get_h(base + "/")
+            status, _, body = _get_h(base + "/duplicates")
         self.assertEqual(status, 403)
         self.assertIn(b"Unlocking is unavailable", body)
         self.assertFalse(prov.called)
 
     def test_fail_closed_when_actions_disabled(self) -> None:
         with _serve_report(attach_service=False) as (base, _, prov):
-            self.assertEqual(_get_h(base + "/")[0], 403)
+            self.assertEqual(_get_h(base + "/duplicates")[0], 403)
             self.assertEqual(_get_h(base + "/api/report", {"X-Action-Token": "tok"})[0], 403)
         self.assertFalse(prov.called)
 
@@ -2776,15 +2790,15 @@ class ReportAuthTests(unittest.TestCase):
         # A gated report must never be cached by a shared proxy (could replay a
         # cookie-authorized copy to an unauthenticated client).
         with _serve_report() as (base, service, _):
-            _, denied_headers, _ = _get_h(base + "/")
-            _, ok_headers, _ = _get_h(base + "/", _cookie(service.mint_session()))
+            _, denied_headers, _ = _get_h(base + "/duplicates")
+            _, ok_headers, _ = _get_h(base + "/duplicates", _cookie(service.mint_session()))
         self.assertEqual(denied_headers.get("Cache-Control"), "no-store")
         self.assertEqual(ok_headers.get("Cache-Control"), "no-store")
 
     def test_host_gate_precedes_report_auth(self) -> None:
         with _serve_report() as (base, _, _):
             status, _, _ = _get_h(
-                base + "/", {"X-Action-Token": "tok", "Host": "evil.example"}
+                base + "/duplicates", {"X-Action-Token": "tok", "Host": "evil.example"}
             )
         self.assertEqual(status, 403)
 
@@ -2795,10 +2809,10 @@ class UnlockEndpointTests(unittest.TestCase):
     def test_valid_token_redirects_and_sets_cookie(self) -> None:
         with _serve_report() as (base, _, _):
             status, headers, _ = _post_noredirect(
-                base + "/actions/unlock", _form(next="/", token="tok"), _FORM_CT
+                base + "/actions/unlock", _form(next="/duplicates", token="tok"), _FORM_CT
             )
         self.assertEqual(status, 303)
-        self.assertEqual(headers.get("Location"), "/")
+        self.assertEqual(headers.get("Location"), "/duplicates")
         cookie = headers.get("Set-Cookie")
         self.assertTrue(cookie.startswith("ucc_session="))
         self.assertIn("HttpOnly", cookie)
@@ -2808,15 +2822,15 @@ class UnlockEndpointTests(unittest.TestCase):
         # The whole no-JS flow: post the token, carry the minted cookie, load the report.
         with _serve_report() as (base, _, _):
             _, headers, _ = _post_noredirect(
-                base + "/actions/unlock", _form(next="/", token="tok"), _FORM_CT
+                base + "/actions/unlock", _form(next="/duplicates", token="tok"), _FORM_CT
             )
             pair = _cookie_pair(headers)
-            self.assertEqual(_get_h(base + "/", {"Cookie": pair})[0], 200)
+            self.assertEqual(_get_h(base + "/duplicates", {"Cookie": pair})[0], 200)
 
     def test_invalid_token_is_403_and_sets_no_cookie(self) -> None:
         with _serve_report() as (base, _, _):
             status, headers, body = _post_resp(
-                base + "/actions/unlock", _form(next="/", token="wrong"), _FORM_CT
+                base + "/actions/unlock", _form(next="/duplicates", token="wrong"), _FORM_CT
             )
         self.assertEqual(status, 403)
         self.assertIsNone(headers.get("Set-Cookie"))
@@ -2824,20 +2838,20 @@ class UnlockEndpointTests(unittest.TestCase):
 
     def test_missing_token_is_403(self) -> None:
         with _serve_report() as (base, _, _):
-            status, _ = _post(base + "/actions/unlock", _form(next="/"), _FORM_CT)
+            status, _ = _post(base + "/actions/unlock", _form(next="/duplicates"), _FORM_CT)
         self.assertEqual(status, 403)
 
     def test_token_is_never_echoed_into_the_response(self) -> None:
         secret = "super-secret-value"
         with _serve_report() as (base, _, _):
             _, _, body = _post_resp(
-                base + "/actions/unlock", _form(next="/", token=secret), _FORM_CT
+                base + "/actions/unlock", _form(next="/duplicates", token=secret), _FORM_CT
             )
         self.assertNotIn(secret.encode(), body)
 
     def test_next_is_allow_listed_no_open_redirect(self) -> None:
         with _serve_report() as (base, _, _):
-            # A hostile next collapses to the report root, never an off-site URL.
+            # A hostile next collapses to the home page, never an off-site URL.
             _, headers, _ = _post_noredirect(
                 base + "/actions/unlock",
                 _form(next="https://evil.example/x", token="tok"),
@@ -2856,7 +2870,7 @@ class UnlockEndpointTests(unittest.TestCase):
         # (parity with the GET 403 page).
         with _serve_report(token="") as (base, _, _):
             status, _, body = _post_resp(
-                base + "/actions/unlock", _form(next="/", token="anything"), _FORM_CT
+                base + "/actions/unlock", _form(next="/duplicates", token="anything"), _FORM_CT
             )
         self.assertEqual(status, 403)
         self.assertIn(b"Unlocking is unavailable", body)
@@ -2864,7 +2878,7 @@ class UnlockEndpointTests(unittest.TestCase):
 
     def test_unlock_is_405_when_actions_disabled(self) -> None:
         with _serve_report(report_auth=False, attach_service=False) as (base, _, _):
-            status, _ = _post(base + "/actions/unlock", _form(next="/", token="tok"), _FORM_CT)
+            status, _ = _post(base + "/actions/unlock", _form(next="/duplicates", token="tok"), _FORM_CT)
         self.assertEqual(status, 405)
 
     def test_oversized_body_is_413(self) -> None:
@@ -2878,7 +2892,7 @@ class UnlockEndpointTests(unittest.TestCase):
         with _serve_report(allowed_origins=("http://ok.example",)) as (base, _, _):
             status, _ = _post(
                 base + "/actions/unlock",
-                _form(next="/", token="tok"),
+                _form(next="/duplicates", token="tok"),
                 {**_FORM_CT, "Origin": "http://evil.example"},
             )
         self.assertEqual(status, 403)
@@ -2901,13 +2915,13 @@ class InlineScriptTests(unittest.TestCase):
 
     def test_off_by_default_no_script_no_nonce(self) -> None:
         with _serve_report(report_auth=False, inline_script=False) as (base, _, _):
-            _, headers, body = _get_h(base + "/")
+            _, headers, body = _get_h(base + "/duplicates")
         self.assertNotIn(b"<script", body)
         self.assertNotIn(b"script-src", (headers.get("Content-Security-Policy") or "").encode())
 
     def test_on_emits_single_nonced_script_matching_csp(self) -> None:
         with _serve_report(report_auth=False, inline_script=True) as (base, _, _):
-            _, headers, body = _get_h(base + "/")
+            _, headers, body = _get_h(base + "/duplicates")
         nonce = _csp_nonce(headers)
         self.assertTrue(nonce)
         self.assertEqual(body.count(b"<script"), 1)
@@ -2917,14 +2931,14 @@ class InlineScriptTests(unittest.TestCase):
 
     def test_nonce_is_fresh_per_response(self) -> None:
         with _serve_report(report_auth=False, inline_script=True) as (base, _, _):
-            _, h1, _ = _get_h(base + "/")
-            _, h2, _ = _get_h(base + "/")
+            _, h1, _ = _get_h(base + "/duplicates")
+            _, h2, _ = _get_h(base + "/duplicates")
         self.assertTrue(_csp_nonce(h1))
         self.assertNotEqual(_csp_nonce(h1), _csp_nonce(h2))
 
     def test_csp_keeps_strict_defaults_and_no_external_script(self) -> None:
         with _serve_report(report_auth=False, inline_script=True) as (base, _, _):
-            _, headers, body = _get_h(base + "/")
+            _, headers, body = _get_h(base + "/duplicates")
         csp = headers.get("Content-Security-Policy") or ""
         self.assertIn("default-src 'none'", csp)
         self.assertNotIn("'unsafe-inline'", csp.split("script-src", 1)[1])  # no script unsafe-inline
@@ -2938,7 +2952,7 @@ class InlineScriptTests(unittest.TestCase):
         with _serve_report(
             report_auth=False, inline_script=True, actions_enabled=False, attach_service=False
         ) as (base, _, _):
-            _, headers, body = _get_h(base + "/")
+            _, headers, body = _get_h(base + "/duplicates")
         self.assertNotIn(b"<script", body)
         self.assertNotIn(b"script-src", (headers.get("Content-Security-Policy") or "").encode())
 
@@ -2956,7 +2970,7 @@ class ResultLinkbackTests(unittest.TestCase):
 
     def test_result_target_links_to_report_anchor(self) -> None:
         html = render_reclaim_result_html(self._result())
-        self.assertIn('href="/#copy-900-2"', html)
+        self.assertIn('href="/duplicates#copy-900-2"', html)
 
     def test_report_reclaimable_row_carries_matching_anchor(self) -> None:
         html = render_report_html(_untracked_payload(), actions_enabled=True)
@@ -2964,7 +2978,7 @@ class ResultLinkbackTests(unittest.TestCase):
 
     def test_unaddressable_result_renders_no_link(self) -> None:
         html = render_reclaim_result_html(self._result(part_id=0))
-        self.assertNotIn("href=\"/#copy-", html)
+        self.assertNotIn("href=\"/duplicates#copy-", html)
         self.assertIn("900:0", html)
 
     def test_deleted_and_refused_targets_both_link_back(self) -> None:
@@ -2976,8 +2990,8 @@ class ResultLinkbackTests(unittest.TestCase):
             ],
         )
         html = render_reclaim_result_html(resp)
-        self.assertIn('href="/#copy-900-2"', html)
-        self.assertIn('href="/#copy-901-3"', html)
+        self.assertIn('href="/duplicates#copy-900-2"', html)
+        self.assertIn('href="/duplicates#copy-901-3"', html)
 
 
 # --------------------------------------------------------------------------- #
@@ -3012,7 +3026,7 @@ class AnchorRoundTripTests(unittest.TestCase):
             [ReclaimResult(rating_key, 2, STATUS_DELETED, "filesystem", "ok", 5 * GiB)],
         )
         href = re.search(
-            r'href="(/#copy-[^"]+)"', render_reclaim_result_html(resp)
+            r'href="(/duplicates#copy-[^"]+)"', render_reclaim_result_html(resp)
         ).group(1)
         fragment = urlsplit(href).fragment
         # the browser decodes the fragment once before matching the element id;
@@ -3031,7 +3045,7 @@ class AnchorRoundTripTests(unittest.TestCase):
             200, True, False, "",
             [ReclaimResult("900", 2, STATUS_DELETED, "filesystem", "ok", 5 * GiB)],
         )
-        self.assertIn('href="/#copy-900-2"', render_reclaim_result_html(resp))
+        self.assertIn('href="/duplicates#copy-900-2"', render_reclaim_result_html(resp))
 
     def test_special_rating_key_preserves_escaping_and_checkbox_addressing(self) -> None:
         # #87: HTML-special characters stay escaped, and the reclaim checkbox
@@ -3059,7 +3073,7 @@ class AnchorRoundTripTests(unittest.TestCase):
             [ReclaimResult(rating_key, 2, STATUS_DELETED, "filesystem", "ok", 5 * GiB)],
         )
         href = re.search(
-            r'href="(/#copy-[^"]+)"', render_reclaim_result_html(resp)
+            r'href="(/duplicates#copy-[^"]+)"', render_reclaim_result_html(resp)
         ).group(1)
         self.assertEqual(urlsplit(href).fragment, anchor_id)
 
@@ -3198,7 +3212,7 @@ class RescanHttpTests(unittest.TestCase):
         payload = _untracked_payload()
         service = _service(payload)
         with _serve(payload, service, rescan_service=self._rescan()) as base:
-            _, body = _post(base + "/", None, {}, method="GET")
+            _, body = _post(base + "/duplicates", None, {}, method="GET")
         self.assertIn(b'action="/actions/rescan"', body)
         self.assertIn(b"Regenerate report", body)
 
@@ -3206,7 +3220,7 @@ class RescanHttpTests(unittest.TestCase):
         payload = _untracked_payload()
         service = _service(payload)
         with _serve(payload, service, rescan_service=None) as base:
-            _, body = _post(base + "/", None, {}, method="GET")
+            _, body = _post(base + "/duplicates", None, {}, method="GET")
         self.assertNotIn(b'action="/actions/rescan"', body)
 
 
@@ -3265,9 +3279,9 @@ class RescanPollRenderTests(unittest.TestCase):
         self.assertNotIn("X-Action-Token", script)
         self.assertNotIn("innerHTML", script)
         self.assertNotIn("src=", script)
-        # running wins over a stale last_status; success reloads /, else back to the status page.
+        # running wins over a stale last_status; success opens the report, else back to the status page.
         self.assertIn("s.running", script)
-        self.assertIn("s.last_status==='succeeded'?'/':'/actions/rescan'", script)
+        self.assertIn("s.last_status==='succeeded'?'/duplicates':'/actions/rescan'", script)
 
     def test_poll_script_bounds_consecutive_failures_then_navigates(self) -> None:
         # #96: a persistent failure (e.g. the unlock session lapsing mid-scan → every poll
@@ -3452,7 +3466,7 @@ class RescanLivePollHttpTests(unittest.TestCase):
         # The report page carries the #80 select-all script but must NOT gain connect-src —
         # least privilege: only the polling rescan page fetches.
         with self._running_server(inline_script=True) as base:
-            _, headers, body = _get_h(base + "/", self._AUTH)
+            _, headers, body = _get_h(base + "/duplicates", self._AUTH)
         self.assertTrue(_csp_nonce(headers))  # #80 script nonce present
         self.assertFalse(_has_connect_self(headers))
         self.assertNotIn(b"fetch(", body)

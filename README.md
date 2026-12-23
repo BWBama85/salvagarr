@@ -340,7 +340,7 @@ Configuration is environment-variable-only. The table lists the Python runtime d
 | `WEB_ALLOWED_ORIGINS` | empty | Comma-separated external origins allowed to submit browser mutations, e.g. `https://media.example.com`; normally needed behind a TLS-terminating reverse proxy. Empty uses the direct same-origin-vs-`Host` check |
 | `WEB_ALLOWED_HOSTS` | empty | Comma-separated hostnames accepted in the request `Host` header. IP literals and `localhost` are always accepted; add names such as `tower.local`. Hostnames in `WEB_ALLOWED_ORIGINS` are added automatically |
 | `WEB_ACTION_HISTORY_AUTH` | `false` | Require the reclaim credential to view `/actions` and `/api/actions`, which expose previously deleted paths and sizes, and the [Logs page](#operations-pages-cleanup-extraction-logs) `/logs` and `/api/logs`, whose reclaim and staging-sweep lines name the same paths. Without the credential `/api/dashboard` leaves the reclaim actions out. The API accepts the token header or unlock cookie; the HTML view uses the cookie. Requires actions plus a configured token or fails closed. Independent of report auth |
-| `WEB_ACTION_REPORT_AUTH` | `false` | Require the reclaim credential to view `/`, `/index.html`, and `/api/report`, which expose media paths and sizes, and the [operations pages](#operations-pages-cleanup-extraction-logs) `/cleanup`, `/extraction`, `/logs` and their `/api/*` twins, and `/api/dashboard`, which expose download paths and log lines, and with seeding retention also torrent and tracker names. The API accepts the token header or unlock cookie; the HTML view uses the cookie and offers a no-JavaScript unlock form. Requires actions plus a configured token or fails closed. Independent of history auth |
+| `WEB_ACTION_REPORT_AUTH` | `false` | Require the reclaim credential to view `/duplicates` and `/api/report`, which expose media paths and sizes, and the [operations pages](#operations-pages-cleanup-extraction-logs) `/cleanup`, `/extraction`, `/logs` and their `/api/*` twins, and `/api/dashboard`, which expose download paths and log lines, and with seeding retention also torrent and tracker names. The API accepts the token header or unlock cookie; the HTML view uses the cookie and offers a no-JavaScript unlock form. Requires actions plus a configured token or fails closed. Independent of history auth |
 | `WEB_LOG_BUFFER_LINES` | `2000` | Lines of this process's log the web [Logs page](#operations-pages-cleanup-extraction-logs) keeps in memory: records at `LOG_LEVEL` but never below INFO (DEBUG is never kept). `0` disables the buffer and hides the page; values above `50000` are capped. Only the `web` command and `service` with `WEB_ENABLED=true` keep a buffer |
 | `WEB_ACTION_INLINE_SCRIPT` | `false` | Enable nonce-authorized progressive enhancements: select-all/live totals and live rescan-status polling. All flows retain a no-JavaScript fallback |
 
@@ -542,7 +542,9 @@ Core routes are:
 
 | Route | Methods | Purpose |
 | --- | --- | --- |
-| `/`, `/index.html` | GET, HEAD | HTML duplicate report |
+| `/duplicates` | GET, HEAD | HTML duplicate report |
+| `/` | GET, HEAD | Redirects to `/duplicates` (`302`) |
+| `/index.html` | GET, HEAD | Redirects to `/duplicates` (`301`), for bookmarks from when the report was the home page |
 | `/api/report` | GET, HEAD | `{available, report}` JSON snapshot |
 | `/api/dashboard` | GET, HEAD | One JSON overview: the [health](#health-check) verdict, whether the last cleanup cycle was a dry run and whether browser reclaims are, the space that is reclaimable, eligible or still waiting, how many archives the last cycle deferred, and the ten newest orphan-cleanup, extraction and reclaim actions |
 | `/healthz` | GET, HEAD | HTTP listener liveness only |

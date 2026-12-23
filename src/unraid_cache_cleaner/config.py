@@ -261,24 +261,24 @@ class Config:
     web_action_session_seconds: int = 3600
     # Opt-in auth for the read-only reclaim *action history* views ``/actions`` +
     # ``/api/actions`` (#82). Default False keeps today's behavior: the history is
-    # LAN-readable under the Host-allow-list model (#67), like ``/`` and ``/api/report``.
+    # LAN-readable under the Host-allow-list model (#67), like ``/duplicates`` and ``/api/report``.
     # When True, those two routes require the same credential a reclaim does — the shared
     # ``WEB_ACTION_TOKEN`` (as an ``X-Action-Token`` header on ``/api/actions``) or a valid
     # unlock session (the ``ucc_session`` cookie a browser earns via the token->preview
     # flow). It gates *only* the audit history (which exposes previously-deleted absolute
-    # paths + sizes); ``/`` and ``/api/report`` are unchanged. Fail-closed: with the gate
+    # paths + sizes); ``/duplicates`` and ``/api/report`` are unchanged. Fail-closed: with the gate
     # on but no ``WEB_ACTION_TOKEN`` set (or actions disabled), there is no credential to
     # accept, so the history is *denied*, never silently reopened — ``build_server`` warns
     # about the lockout at startup. Appended with a default so existing positional
     # Config(...) calls and from_env keep working.
     web_action_history_auth: bool = False
-    # Opt-in auth for the *report* read surface ``/`` + ``/index.html`` + ``/api/report``
+    # Opt-in auth for the *report* read surface ``/duplicates`` + ``/api/report``
     # (#85). Default False keeps today's behavior: the report is LAN-readable under the
     # Host-allow-list model (#67), like the history views were before #82. When True, those
     # routes require the same credential a reclaim does — the shared ``WEB_ACTION_TOKEN`` (as
     # an ``X-Action-Token`` header on ``/api/report``) or a valid unlock session (the
     # ``ucc_session`` cookie). Independent of :attr:`web_action_history_auth`: enable *both*
-    # to place the *entire* read surface behind the credential. Because ``/`` is the door a
+    # to place the *entire* read surface behind the credential. Because ``/duplicates`` is the door a
     # browser unlocks through, gating it needs a no-JS unlock entry point — the 403 page
     # carries a bare token form posting to ``POST /actions/unlock`` (mints the session, then
     # 303-redirects back). Fail-closed like #82: with the gate on but no ``WEB_ACTION_TOKEN``
