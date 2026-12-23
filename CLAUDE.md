@@ -4,7 +4,7 @@ Guidance for Claude Code (and any agent) working in this repo. The safety rules 
 
 ## What this is
 
-`unraid-cache-cleaner` is a small, **stdlib-only Python** companion service for Unraid. It polls the qBittorrent WebUI API and safely deletes leftover files from a mounted download path after a grace window, optionally removes torrents that have met their tracker's seeding obligation, and (in progress) reports Plex library duplicates so disk space can be reclaimed. It ships as a Docker image (`python:3.12-slim`) and an Unraid Community Applications template.
+`unraid-cache-cleaner` is a small, **stdlib-only Python** companion service for Unraid. It polls the qBittorrent WebUI API and safely deletes leftover files from a mounted download path after a grace window, optionally removes torrents that have met their tracker's seeding obligation, and (in progress) reports Plex library duplicates so disk space can be reclaimed. It ships as a Docker image (`python:3.15-slim`) and an Unraid Community Applications template.
 
 ## Architecture
 
