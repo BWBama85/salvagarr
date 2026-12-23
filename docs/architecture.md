@@ -78,7 +78,7 @@ Coordinates one scan cycle or an endless polling loop, applies deletion policy, 
 
 ### `health.py`
 
-The health verdict: `ok`, `degraded` or `unknown`, for the last cleanup cycle, for the Plex report and overall. It is pure over payloads the web package already builds. `OperationsViewer.health` hands it the run-report half of the cleanup payload and the report API's payload and, only while extraction is on, opens the database for the number of failed extractions. That is the extraction page's count, read by a query of its own (`ExtractionLedgerReader.failed_count`): the page ranks the whole action history, which grows with every cycle, and a check that runs every minute must not. A verdict holds states, times and counts, never a path or a recorded message. The `healthcheck` subcommand prints it as one line without HTTP, so it answers in `service`-only and `web`-only containers alike.
+The health verdict: `ok`, `degraded` or `unknown`, for the last cleanup cycle, for the Plex report and overall. It is pure over payloads the web package already builds. `OperationsViewer.health` hands it the run-report half of the cleanup payload and the report API's payload and, only while extraction is on, opens the database for the number of failed extractions. That is the extraction page's count, read by a query of its own (`ExtractionLedgerReader.failed_count`): the page ranks the whole action history, which grows with every cycle, and a check that runs every minute must not. A verdict holds states, times and counts, never a path or a recorded message. The `healthcheck` subcommand prints it as one line without HTTP, so it answers in `service`-only and `web`-only containers alike, and `/api/health` serves it as JSON.
 
 ## Plex duplicate reporting
 
@@ -134,13 +134,14 @@ The project's **first inbound listener** — every other surface is an outbound
 client. A stdlib `ThreadingHTTPServer` + `BaseHTTPRequestHandler` (no
 Flask/FastAPI, per the stdlib-only rule) that serves the on-disk
 `plex_duplicate_report_path` snapshot as a browsable HTML page (`/`) and a JSON
-API (`/api/report`), plus a `/healthz` liveness route and a read-only
+API (`/api/report`), plus a `/healthz` liveness route, the health verdict
+(`/api/health`, ungated as `/healthz` is, since it names no path), and a read-only
 action-history view (`/actions` + `/api/actions`). The GET path is rigorously
 read-only: it constructs **no** Plex/`*arr`/qBittorrent client and never
 regenerates the report — a page load only reads a file the `plex-duplicates`
 subcommand (or a cron) already wrote, so it can never fan out to Plex. The GETs that
-touch SQLite (the history view, `/cleanup`, `/extraction`, and the Extraction nav check
-on every page when `EXTRACT_ENABLED=false`) are SELECTs over
+touch SQLite (the history view, `/cleanup`, `/extraction`, `/api/health` when
+`EXTRACT_ENABLED=true`, and the Extraction nav check on every page when it is `false`) are SELECTs over
 long-lived connections opened `mode=ro` with `PRAGMA query_only` (opened once, reused,
 never creating or migrating the DB, each read one transaction so related tables come
 from one WAL snapshot), so a page load is a pure SELECT that never checkpoints

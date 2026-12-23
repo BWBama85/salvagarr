@@ -1027,6 +1027,12 @@ def _get_healthz(handler: _Handler, path: str) -> tuple:
     return HTTPStatus.OK, "text/plain; charset=utf-8", b"ok\n"
 
 
+def _get_health_api(handler: _Handler, path: str) -> tuple:
+    # Ungated, so it must stay free of paths and recorded messages. Always 200: the state is in the body.
+    verdict = handler._operations.health(handler._viewer.report_api())
+    return _json(dict(verdict, web={"status": "ok"}))
+
+
 def _get_cleanup_html(handler: _Handler, path: str) -> tuple:
     return _html(handler._operations.render_cleanup_html(nav=handler._nav()))
 
@@ -1066,6 +1072,7 @@ _GET_ROUTES: Tuple[Route, ...] = (
     Route((logs_page.PATH,), _get_logs_html, _GATE_LOGS, logs_page.NAV, form_self=True),
     Route((logs_page.API_PATH,), _get_logs_api, _GATE_LOGS),
     Route(("/healthz",), _get_healthz),
+    Route(("/api/health",), _get_health_api),
 )
 
 _NO_OPERATIONS = OperationsViewer()

@@ -195,6 +195,20 @@ docker exec unraid-cache-cleaner unraid-cache-cleaner healthcheck
 - `POLL_INTERVAL_SECONDS` is read from the process that runs the check. Give a standalone `web` viewer the cleaner's value: with a shared `/config` it reports that cleaner's last cycle. If you run `scan` on a schedule of your own instead of `service`, set it to the time between two scans.
 - A Plex report older than seven days and failed extractions are no faults, and a line that reports no fault mentions them. The failed extractions are those the Extraction page counts, so one from the one-shot `extract` command is not among them. A Plex report that is unreadable or not JSON counts as none.
 
+With the [web UI](#web-gui) running, `GET /api/health` serves the same verdict as JSON, for a monitor that cannot run a command in the container. It answers `200` whatever the state is, so read `status`:
+
+```json
+{
+  "status": "ok",
+  "cleanup": {"status": "ok", "reasons": [], "last_finished_at": 1800000000.0, "stale": false, "error_count": 0},
+  "report": {"status": "ok", "reasons": [], "generated_at": 1799000000.0, "stale": true, "error_count": 0},
+  "extraction": {"enabled": true, "failed_count": 2},
+  "web": {"status": "ok"}
+}
+```
+
+Times are epoch seconds. `reasons` names the faults of a `degraded` block: `unreadable`, `malformed`, `clock-skew`, `stale` or `errors` for the last cycle, and `errors` for the Plex report, whose age alone is no fault. `failed_count` is `null` while extraction is off, and when the state database cannot be read.
+
 <a id="operating-model"></a>
 
 ## How qBittorrent Cleanup Works
@@ -517,6 +531,7 @@ Core routes are:
 | `/`, `/index.html` | GET, HEAD | HTML duplicate report |
 | `/api/report` | GET, HEAD | `{available, report}` JSON snapshot |
 | `/healthz` | GET, HEAD | HTTP listener liveness only |
+| `/api/health` | GET, HEAD | The [health check](#health-check)'s verdict as JSON: states, times and counts, and never a path. Needs no credential, also while the other views are gated |
 | `/actions`, `/api/actions` | GET, HEAD | HTML/JSON reclaim audit history |
 | `/cleanup`, `/api/cleanup` | GET, HEAD | [Cleanup page](#operations-pages-cleanup-extraction-logs): last run, orphan candidates with grace/age timers, recent orphan-cleanup and extraction actions |
 | `/extraction`, `/api/extraction` | GET, HEAD | Extraction page: each archive's status, extracted files and their protection windows (the claim token is never included) |
@@ -598,7 +613,7 @@ The built-in server has no native TLS, multi-user accounts, or password database
 - `X-Forwarded-*` headers are not trusted for Host/origin decisions.
 - Service clients refuse redirects to another host, so qBittorrent cookies, Plex tokens, and Radarr/Sonarr API keys stay on the configured host. HTTPS is enforced through a redirect chain only when the configured base URL is `https://`: with an `http://` base, a same-host chain may move between HTTP and HTTPS. Configure HTTPS base URLs where the service supports them. A redirected POST is refused as well, because following it would turn it into a GET, so `QBITTORRENT_URL` must be the address that answers and not one that redirects. `HTTP_MAX_ATTEMPTS` retries only GET/HEAD reads, never a qBittorrent POST or a Radarr/Sonarr DELETE. When qBittorrent refuses any call but the login with a `403`, as it does once the session has expired, the client logs in again and sends that call once more.
 - Report and action-history views expose absolute media paths and sizes, and the operations pages expose download paths and log lines, and with seeding retention also torrent names, rule names, and the announce hosts no rule lists. They are LAN-readable by default; `WEB_ACTION_REPORT_AUTH=true` gates the report and the operations pages, and `WEB_ACTION_HISTORY_AUTH=true` gates the history and the Logs page, behind the reclaim credential.
-- The read-view auth switches fail closed when actions or the token are missing: the gated views return `403` to everyone, and the server logs a startup warning naming the misconfiguration, so check the log when a report or history view is unexpectedly locked. `/healthz` remains unauthenticated but is still subject to the Host allow-list.
+- The read-view auth switches fail closed when actions or the token are missing: the gated views return `403` to everyone, and the server logs a startup warning naming the misconfiguration, so check the log when a report or history view is unexpectedly locked. `/healthz` and `/api/health` remain unauthenticated but are still subject to the Host allow-list; `/api/health` tells when the last cycle and the Plex report finished and how many errors each recorded, whether extraction is on, and how many extractions failed.
 
 `WEB_ACTION_INLINE_SCRIPT=true` adds nonce-authorized progressive enhancement: select-all/live totals on the reclaim form, which makes no `fetch` or XHR requests, and live regeneration-status polling. Only the in-flight regeneration status page gains a scoped `connect-src 'self'` so its poll can `fetch`; every other page keeps the strict policy. All browser flows continue to work without JavaScript.
 
