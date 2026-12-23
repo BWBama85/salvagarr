@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse guard for Bash: enforces the project's deletion rule (CLAUDE.md).
+"""PreToolUse guard for Bash: enforces the project's deletion rule (AGENTS.md).
 
 Input: the Claude Code hook payload on stdin. Allowed: exit 0, no output. Refused: exit 2 with the
 reason on stderr (exit 2 stops the call before permission rules run).
@@ -762,7 +762,7 @@ def main() -> int:
     if not problems:
         return 0
     sys.stderr.write(
-        "Blocked by the project deletion rule (CLAUDE.md, 'Deletion rule'): " + "; ".join(problems[:5])
+        "Blocked by the project deletion rule (AGENTS.md, 'Deletion rule'): " + "; ".join(problems[:5])
         + ". On the Unraid server, delete only through the owning app's API (Sonarr/Radarr, qBittorrent, Plex). "
           "Locally, run rm/find -delete as a plain command (no wrapper, substitution or quoting around it) on "
           "literal paths inside /tmp, /private/tmp, /var/folders, $TMPDIR or this project's .claude/state/, or "

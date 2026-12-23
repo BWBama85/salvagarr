@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Guidance for Claude Code (and any agent) working in this repo.
+Guidance for Claude Code (and any agent) working in this repo. The safety rules that bind every agent, the Deletion rule and Server disruptions, are in `AGENTS.md`, which this file imports at its end. If they are not in your context (a Claude Code session started in a subfolder can leave the import out), read `AGENTS.md` before you start.
 
 ## What this is
 
@@ -39,27 +39,6 @@ Tests live in `tests/` and run with `unittest`.
 - **Safety-first / fail-closed:** default to the safe mode (`DRY_RUN=true`; the Plex report is **read-only**). Missing credentials or mounts should stop with a clear message, not guess.
 - **Sparse comments** — code is self-documenting; comment only subtle logic. Full type hints; `from __future__ import annotations`.
 
-## Deletion rule — enforced, no exceptions
-
-- **Never delete anything on the Unraid server from a shell.** In any command that reaches the server (`ssh`, `scp`, `sftp`, `rsync host:`) there is no `rm`, `rmdir`, `unlink`, `shred`, `truncate`, `find -delete`, `rsync --delete`, `docker rmi`/`prune`, Python `os.remove`/`shutil.rmtree`, `mv`/`cp` without `-n`, or `>` redirect onto a file. Whatever must go is removed through the API of the software that owns it: Sonarr/Radarr for media files, qBittorrent for torrents and their data, Plex for library items and downloaded subtitles.
-- **Locally, `rm`/`rmdir`/`unlink`/`shred` and `find -delete` may only name:** a literal absolute path inside `/tmp`, `/private/tmp`, `/var/folders` or `$TMPDIR`; a variable assigned from `mktemp` into one of those in the same command (and never reassigned); or a literal path inside this project's gitignored `.claude/state/` (relative paths only when the command doesn't `cd`). No other variables, `~`, relative paths, or `xargs`.
-- **Plan server work so nothing is left to clean up:** stream results back over SSH into local `/tmp`, and bring replacement media in through the owning app's import instead of swapping files by hand.
-- **Enforced by** the `PreToolUse` hook `.claude/scripts/no-delete-guard.py` (exit 2 refuses the call before permission rules run), guarded by `tests/test_no_delete_guard.py`. `permissions.ask` rules make Claude Code prompt before any edit to the guard, its test or `.claude/settings.json`. A command that reaches a remote host is refused if a deletion token appears *anywhere* in it or in a script it executes, so keep local temp cleanup in a separate command. Scripts run from `~/.claude/scripts/`, the baseline tool's `~/.claude/baseline/bin/` or `.claude/scripts/` get only that remote check; any other script gets the full check. A URL scheme such as `ssh://` or `git+ssh://` is not a call of the client (#131): in a `case` pattern, a `${var#...}` strip or a string it is text. So the guard does not see a program that opens its own ssh connection from a URL (git or docker with `ssh://`, `DOCKER_HOST`), nor a configured git remote, a docker context or an ssh config alias; never use those to reach the server.
-- **Limits:** it reads command text; it is not a sandbox. It cannot see commands assembled at runtime, or deletions by a local Python script that never touches the network. The command runs anyway if the hook times out or can't start (for example, no `python3`), the hook loads only for sessions started at the repo root, and `bypassPermissions` mode skips the edit prompts. In remote mode it scans heredoc data too, so a heredoc commit message that names a remote client can be refused; pass long messages with `git commit -F` and a message file. Five review rounds on #124 fixed 41 bypasses and findings kept arriving, so enforcement that does not depend on command text (the OS sandbox locally, a restricted key on the server) is tracked in #125.
-
-## Server disruptions — announce first
-
-Before anything that interrupts the Unraid server or containers other than the one you own (reboot, array stop/start, `rc.docker` stop/restart, stopping another app's container), announce it, and announce again when it's over:
-
-```bash
-ssh -i ~/.ssh/claude_unraid_cache_cleaner_ed25519 -o IdentitiesOnly=yes root@192.168.1.218 \
-  'bash /boot/config/scripts/announce-disruption.sh start "unraid-cache-cleaner" "reboot" 10'
-# … the disruptive step …
-ssh … 'bash /boot/config/scripts/announce-disruption.sh done "unraid-cache-cleaner" "reboot"'
-```
-
-It posts to the operator's Discord and raises an Unraid notification. Exit 1 means neither was delivered: stop and tell the user rather than proceeding unannounced. Source and tests: `scripts/announce-disruption.sh`, `tests/test_announce_disruption.py`; the server copy at `/boot/config/scripts/` is installed from it. The webhook lives only in `/mnt/user/appdata/server-announce/discord-webhook` (root, 600): never print it, and never put it on the flash drive (Unraid Connect backs the flash up).
-
 ## Dev commands
 
 ```bash
@@ -97,7 +76,7 @@ Work runs on the installed baseline (v4), whose block is in `AGENTS.md`:
 
 Hook wired in `.claude/settings.json`:
 
-- **`.claude/scripts/no-delete-guard.py`** (`PreToolUse`, `Bash`) — denies deletions that break the Deletion rule above; fails closed.
+- **`.claude/scripts/no-delete-guard.py`** (`PreToolUse`, `Bash`) — denies deletions that break the Deletion rule in `AGENTS.md`; fails closed.
 
 Release procedure:
 
