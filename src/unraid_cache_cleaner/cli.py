@@ -16,7 +16,7 @@ from .config import Config
 from .extractor import Extractor, ExtractorError, summarize
 from .health import DEGRADED, describe
 from .models import DuplicateReport
-from .planner import collapse_roots
+from .planner import collapse_roots, is_directory
 from .plex import PlexClient, PlexClientError
 from .plex_report import PlexDuplicateReporter
 from .qbittorrent import QbittorrentClient, QbittorrentClientError
@@ -351,7 +351,7 @@ def _resolve_extract_roots(config: Config) -> Tuple[Path, ...]:
     existing = tuple(
         root
         for root in collapse_roots(config.watch_paths)
-        if root.exists() and root.is_dir()
+        if is_directory(root)
     )
     if not existing:
         raise ExtractorError(

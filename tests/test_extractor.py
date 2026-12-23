@@ -13,7 +13,9 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # for a run by module name
 
+from _failing_lookup import failing_lookup
 from unraid_cache_cleaner.config import Config
 from unraid_cache_cleaner.extractor import (
     Extractor,
@@ -400,6 +402,30 @@ class ExtractorTests(unittest.TestCase):
             self.assertIn(str(fx.watch_root / "rel" / "movie.mkv"), chowned)
             self.assertNotIn(str(fx.watch_root / "rel" / "link.txt"), chowned)
 
+    def test_ownership_never_goes_through_a_folder_link_that_cannot_be_looked_up(self) -> None:
+        with _Fixture() as fx:
+            fx.write_rar("rel/movie.rar")
+            library = Path(fx._tmp.name) / "library"  # out of the watch tree
+            library.mkdir()
+            link = fx.watch_root / "rel" / "link"
+
+            class LinkTool(FakeTool):
+                def extract(self, archive: Path, dest_dir: Path) -> None:
+                    super().extract(archive, dest_dir)
+                    os.symlink(library, link)
+
+            chown_calls: list[str] = []
+            extractor = Extractor(
+                fx.config(extract_owner="99:100"),
+                tool=LinkTool(),
+                chown=lambda path, uid, gid: chown_calls.append(path),
+            )
+
+            with failing_lookup(link):
+                extractor.extract_all((fx.watch_root,), dry_run=False)
+
+            self.assertNotIn(str(link), chown_calls)
+
     def test_chown_failure_is_non_fatal(self) -> None:
         with _Fixture() as fx:
             fx.write_rar("rel/movie.rar")
@@ -540,6 +566,19 @@ class LedgerIdempotencyTests(unittest.TestCase):
             second = Extractor(fx.config(), tool=(tool2 := FakeTool()), ledger=StateExtractionLedger(store))
             self.assertEqual([r.status for r in second.extract_all((fx.watch_root,), dry_run=False)], ["extracted"])
             self.assertEqual(len(tool2.extract_calls), 1)
+
+    def test_an_output_that_cannot_be_looked_up_is_a_failure_and_retries(self) -> None:
+        with _Fixture() as fx:
+            fx.write_rar("rel/movie.rar")
+            media = fx.watch_root / "rel" / "movie.mkv"
+            extractor = self._extractor(fx, StateStore(fx.config().state_db_path))
+
+            with failing_lookup(media):
+                results = extractor.extract_all((fx.watch_root,), dry_run=False)
+            self.assertEqual([r.status for r in results], ["failed"])
+
+            results = extractor.extract_all((fx.watch_root,), dry_run=False)
+            self.assertEqual([(r.status, r.outputs) for r in results], [("extracted", (normalize_path(media),))])
 
     def test_extraction_records_protected_output_files(self) -> None:
         with _Fixture() as fx:

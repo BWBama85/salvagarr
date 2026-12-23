@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import time
 from dataclasses import dataclass
@@ -28,7 +29,7 @@ from typing import Callable, Dict, List, Optional, Protocol, Sequence, Tuple
 
 from .config import Config
 from .models import CLAIM_BUSY, CLAIM_DONE, CLAIM_NEW, ClaimResult, FileRecord
-from .planner import is_within_any, normalize_path
+from .planner import is_within_any, normalize_path, stat_or_none
 from .scanner import scan_filesystem
 
 LOGGER = logging.getLogger(__name__)
@@ -581,7 +582,9 @@ class Extractor:
         untouched siblings, which for a loose archive at a watch root would be the
         whole mount — and symlinks are never followed. A chown miss is warned once
         and never aborts output collection: freshly extracted media must be
-        protected even when the process lacks ``CAP_CHOWN``.
+        protected even when the process lacks ``CAP_CHOWN``. An entry that cannot be
+        looked up raises ``OSError``: what the archive produced is then not known, so
+        it must not be recorded as done.
         """
 
         expected_members = self._expected_member_paths(archive, dest_dir)
@@ -591,13 +594,10 @@ class Extractor:
         for current_root, dirs, files in os.walk(dest_dir):
             for name in files:
                 path = Path(current_root) / name
-                if path.is_symlink():
+                found = stat_or_none(path, follow_symlinks=False)
+                if found is None or stat.S_ISLNK(found.st_mode):
                     continue
-                try:
-                    stat_result = path.stat()
-                except OSError:
-                    continue
-                fingerprint = (stat_result.st_mtime, stat_result.st_size)
+                fingerprint = (found.st_mtime, found.st_size)
                 prior = before_files.get(path)
                 unchanged = prior is not None and prior == fingerprint
                 if unchanged and path not in expected_members:
@@ -607,7 +607,10 @@ class Extractor:
                     chown_ok = self._chown_entry(path, owner, dest_dir)
             for name in dirs:
                 path = Path(current_root) / name
-                if not chown_ok or path.is_symlink() or path in before_dirs:
+                if not chown_ok or path in before_dirs:
+                    continue
+                found = stat_or_none(path, follow_symlinks=False)
+                if found is None or stat.S_ISLNK(found.st_mode):
                     continue
                 chown_ok = self._chown_entry(path, owner, dest_dir)
         return tuple(produced)
