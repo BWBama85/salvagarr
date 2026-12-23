@@ -13,7 +13,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from unraid_cache_cleaner.extractor import CLAIM_BUSY, CLAIM_DONE, CLAIM_NEW
 from unraid_cache_cleaner.models import ActionRecord
-from unraid_cache_cleaner.state import HashCache, StateStore, WebActionHistoryReader
+from unraid_cache_cleaner.state import (
+    _CLEANUP_ROWS,
+    _NEWEST,
+    _WEB_RECLAIM_ROWS,
+    HashCache,
+    StateStore,
+    WebActionHistoryReader,
+)
 
 
 class ExtractionLedgerTests(unittest.TestCase):
@@ -509,17 +516,17 @@ class WebActionHistoryReaderTests(unittest.TestCase):
             [
                 ActionRecord(path=Path("/data/orphan.mkv"), action="delete", status="deleted", size=9),
                 ActionRecord(path=Path("/lib/b.mkv"), action="web-reclaim:radarr", status="deleted", size=7),
+                ActionRecord(path=Path("/lib/c.mkv"), action="web-reclaim:radarr", status="error", size=8, message="why"),
             ],
             now=200.0,
         )
         rows = self._reader()()
-        self.assertIsNotNone(rows)
-        # The cleaner's own "delete" row is filtered out; only web-reclaim survives.
-        actions = [r["action"] for r in rows]
-        self.assertEqual(actions, ["web-reclaim:radarr", "web-reclaim:filesystem"])  # newest first
-        self.assertEqual(rows[0]["path"], "/lib/b.mkv")
-        self.assertEqual(rows[0]["size"], 7)
-        self.assertEqual(rows[0]["occurred_at"], 200.0)
+        # The cleaner's own "delete" row is filtered out; only web-reclaim survives, newest first.
+        self.assertEqual([r["path"] for r in rows], ["/lib/c.mkv", "/lib/b.mkv", "/lib/a.mkv"])
+        self.assertEqual(rows[0], {
+            "path": "/lib/c.mkv", "action": "web-reclaim:radarr", "status": "error", "size": 8, "message": "why",
+            "occurred_at": 200.0,
+        })
 
     def test_limit_bounds_and_zero_is_unavailable(self) -> None:
         self._write(
@@ -564,13 +571,24 @@ class WebActionHistoryReaderTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertTrue(all(r is not None for r in results))
 
-    def test_index_created_for_history_query(self) -> None:
+    def test_each_newest_first_list_is_read_from_an_index_of_its_own_rows(self) -> None:
         StateStore(self.db)._connection.close()
         conn = sqlite3.connect(self.db)
+        with conn:  # as an earlier version left it
+            conn.execute("DROP INDEX ix_actions_cleanup")
+            conn.execute("CREATE INDEX ix_actions_occurred_at ON actions(occurred_at)")
+        StateStore(self.db)._connection.close()
         # PRAGMA index_list columns: (seq, name, unique, origin, partial).
-        names = {row[1] for row in conn.execute("PRAGMA index_list('actions')")}
+        partial = {row[1]: row[4] for row in conn.execute("PRAGMA index_list('actions')")}
+        plans = {
+            name: [row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + _NEWEST.format("", rows), (10,))]
+            for name, rows in (("ix_actions_cleanup", _CLEANUP_ROWS), ("ix_actions_web_reclaim", _WEB_RECLAIM_ROWS))
+        }
         conn.close()
-        self.assertIn("ix_actions_occurred_at", names)
+        self.assertNotIn("ix_actions_occurred_at", partial)
+        for index, plan in plans.items():
+            self.assertEqual((partial[index], len(plan)), (1, 1), plan)  # one step: nothing is sorted
+            self.assertIn(index, plan[0])
 
 
 class HashCacheTests(unittest.TestCase):

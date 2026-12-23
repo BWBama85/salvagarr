@@ -117,6 +117,7 @@ A package (#115), so a new page is a module plus one route-table entry:
 | `security.py` | Pure CSP, CSRF/origin (#63) and Host/DNS-rebinding (#67) policy |
 | `viewer.py` | `ReportProvider`/`ActionHistoryProvider`, `file_report_provider`, `DuplicateReportViewer` |
 | `operations.py` | `OperationsViewer`: the cleanup (#116), extraction (#117) and logs (#118) payloads, computed against one injected `now` per request |
+| `dashboard.py` | `dashboard_payload`: the overview (#120), gathered from the cleanup payload, the report API, the reclaim history and the health verdict. It measures nothing itself. Its eligible files are those eligible now, while the Cleanup page's tile is the last run's count; its pending extractions are the archives the last cycle deferred, while the Extraction page also counts those removed since |
 | `layout.py` | The shell (`_page`): design-token CSS, sidebar/top-bar nav, footers; `NavEntry`/`NavState` |
 | `components.py` | Escaping, `_fmt_bytes` + its JS twin `JS_FORMAT_BYTES`, tiles, stat lines, demoted paths |
 | `pages/` | One module per page — `duplicates` (report + reclaim flow), `actions` (history), `rescan`, `cleanup`, `extraction`, `logs` each export a renderer, `PATH`, and `NAV` entry; `unlock` holds the locked pages and unlock form, which have no nav entry of their own |
@@ -140,7 +141,7 @@ action-history view (`/actions` + `/api/actions`). The GET path is rigorously
 read-only: it constructs **no** Plex/`*arr`/qBittorrent client and never
 regenerates the report — a page load only reads a file the `plex-duplicates`
 subcommand (or a cron) already wrote, so it can never fan out to Plex. The GETs that
-touch SQLite (the history view, `/cleanup`, `/extraction`, `/api/health` when
+touch SQLite (the history view, `/cleanup`, `/extraction`, `/api/dashboard`, `/api/health` when
 `EXTRACT_ENABLED=true`, and the Extraction nav check on every page when it is `false`) are SELECTs over
 long-lived connections opened `mode=ro` with `PRAGMA query_only` (opened once, reused,
 never creating or migrating the DB, each read one transaction so related tables come
@@ -164,7 +165,8 @@ token form posting to `POST /actions/unlock`, which validates the token via
 `303`-redirects back (`next` is restricted to an allow-list of the gated pages, never an open
 redirect). The operations pages `/cleanup`, `/extraction`, `/logs` and their `/api/*` twins sit
 behind the same report gate: they expose download paths and log lines, the report's exposure class, and with seeding retention also
-torrent names, rule names, and the announce hosts no rule lists. Every dynamic response also carries `Cache-Control: no-store` so a shared proxy
+torrent names, rule names, and the announce hosts no rule lists. So does `/api/dashboard`, which also
+asks the history gate before it reads the reclaim rows, and leaves them out when that refuses. Every dynamic response also carries `Cache-Control: no-store` so a shared proxy
 cannot replay a cookie-authorized report to an unauthenticated client. The
 rendering functions are pure over the report dict, and the report is supplied by
 an injectable provider (the default reads the file; tests inject a fake), so the

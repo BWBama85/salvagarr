@@ -285,6 +285,11 @@ class OperationsViewer:
             LOGGER.warning("reading the extraction ledger for navigation failed", exc_info=True)
             return False
 
+    def extraction_recorded(self) -> bool:
+        """Whether the ledger holds a row, also while extraction is off."""
+
+        return bool(self._call(self._extraction_has_rows, "extraction ledger"))
+
     # -- sources ---------------------------------------------------------------- #
 
     @staticmethod
@@ -518,15 +523,18 @@ class OperationsViewer:
 
     # -- health (#119) ---------------------------------------------------------- #
 
-    def health(self, report: dict) -> dict:
+    def health(self, report: dict, *, cleanup: Optional[dict] = None) -> dict:
         """The health verdict, given the Plex report's API payload. The database is opened
         only while extraction is on, and then for the failed count alone: a check that runs
-        every minute must not load every candidate or rank the whole action history."""
+        every minute must not load every candidate or rank the whole action history.
+
+        ``cleanup`` is a :meth:`cleanup_api` payload the caller has already read: the verdict is
+        then on that run at that moment, and not on one published since."""
 
         failed = self._call(self._failed_extractions, "failed extractions") if self._extract_enabled else None
         return health_verdict(
-            self._last_run(), report, extract_enabled=self._extract_enabled, failed_extractions=failed,
-            now=self._clock(), poll_interval_seconds=self._poll_interval,
+            cleanup or self._last_run(), report, extract_enabled=self._extract_enabled, failed_extractions=failed,
+            now=cleanup["now"] if cleanup else self._clock(), poll_interval_seconds=self._poll_interval,
         )
 
     # -- logs (#118) ------------------------------------------------------------ #
