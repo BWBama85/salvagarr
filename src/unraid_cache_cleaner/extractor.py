@@ -597,8 +597,10 @@ class Extractor:
         owner = self._resolve_owner()
         produced: List[Path] = []
         failure: Optional[Exception] = None
+        unverified: Tuple[Path, ...] = ()  # folders that could not be looked up: each may be a link
         chown_ok = owner is not None
         for current_root, dirs, files in os.walk(dest_dir):
+            may_chown = not is_within_any(Path(current_root), unverified)
             for name in files:
                 path = Path(current_root) / name
                 try:
@@ -615,19 +617,18 @@ class Extractor:
                 if unchanged and path not in expected_members:
                     continue  # untouched pre-existing file (e.g. the source archive)
                 produced.append(path)
-                if chown_ok:
+                if chown_ok and may_chown:
                     chown_ok = self._chown_entry(path, owner, dest_dir)
             for name in dirs:
                 path = Path(current_root) / name
-                if not chown_ok:
+                if not (chown_ok and may_chown):
                     continue
                 try:
                     found = stat_or_none(path, follow_symlinks=False)
                 except OSError as exc:
-                    # It may be a link, and the walk may go through it. What is below is still
-                    # protected, but nothing more is chowned: the next extraction does that.
+                    # The walk may go through it: what is below is protected, but not chowned.
                     failure = failure or exc
-                    chown_ok = False
+                    unverified += (path,)
                     continue
                 if found is None or stat.S_ISLNK(found.st_mode) or path in before_dirs:
                     continue

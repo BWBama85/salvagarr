@@ -417,6 +417,8 @@ class ExtractorTests(unittest.TestCase):
                 class LinkTool(FakeTool):
                     def extract(self, archive: Path, dest_dir: Path) -> None:
                         super().extract(archive, dest_dir)
+                        (dest_dir / "subs").mkdir()
+                        (dest_dir / "subs" / "en.srt").write_text("subtitle")
                         if not existed:
                             link.symlink_to(library)
                         mount.enter_context(failing_lookup(link))  # it can still be listed
@@ -432,6 +434,7 @@ class ExtractorTests(unittest.TestCase):
 
                 self.assertEqual(result.status, "failed")
                 self.assertEqual([path for path in chowned if path.startswith(str(link))], [])
+                self.assertIn(str(fx.watch_root / "rel" / "subs" / "en.srt"), chowned)
 
     def test_chown_failure_is_non_fatal(self) -> None:
         with _Fixture() as fx:
