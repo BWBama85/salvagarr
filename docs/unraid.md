@@ -84,6 +84,13 @@ Patterns without a slash match by basename. Patterns with a slash match the full
 > in `EXCLUDED_GLOBS` above is now optional; it excludes a script you no longer
 > need and can be dropped.
 
+> **Finished torrents can be removed too.** With `RETENTION_ENABLED=true`, one rule
+> per tracker in `RETENTION_RULES`, and `DRY_RUN=false`, the service removes a
+> torrent and its data once it has met that rule by qBittorrent's figures. It is off
+> by default, and a container installed earlier needs the new variables added by
+> hand. Read the README's [Seeding Retention](../README.md#seeding-retention) section
+> first.
+
 ## Recommended First Run
 
 Use these safety settings first:
@@ -102,7 +109,7 @@ For a qB root that also contains helper files, add:
 EXCLUDED_GLOBS=/data/logs/*,/data/orphaned-files/*,find_duplicates.sh,rar_extractor.sh,video_folders.log
 ```
 
-Let it run in dry-run mode for a while. Review `/config/last-run.json`. Once the results are clean, switch `DRY_RUN=false`.
+Let it run in dry-run mode for a while. Review `/config/last-run.json`. Once the results are clean, switch `DRY_RUN=false`. If seeding retention is enabled, that also starts removing torrents with their data, so review the report's `retention-remove` rows as well.
 
 ## Community Applications Template
 
@@ -197,10 +204,10 @@ Five scripts in [`scripts/`](../scripts) help diagnose a cleaner that connects t
 | Script | What it checks |
 | --- | --- |
 | `inspect-mounts.sh` | Both containers' networks and `/data` host paths side by side. Run as `CLEANER=<name> QBIT=<name> bash inspect-mounts.sh` if your container names differ. |
-| `diagnose-unraid.sh` | Queries the qBittorrent API from inside the cleaner container and reports whether any flagged orphan is actually a live torrent. |
-| `fresh-check.sh` | Needs explicit `WATCH_PATHS` (it refuses inferred roots, whose names come from qBittorrent). Forces a fresh dry-run and prints, from that scan's result, the would-delete count and size, the count and byte total of every eligible row in the state database, the files per top-level folder (up to 25 folders; files directly in a watch root count under the root), and the hardlink counts of up to ten sample files; `FRESH_CHECK_LIST=1` prints the full list (paths only with `SHOW_PATHS=1`); the check does not write `last-run.json`. Forces `DRY_RUN=true` on its own scan; refuses to run unless the container's `DRY_RUN` resolves to true as the service parses it (unset counts as true; another invalid setting fails the scan step instead), stops if the scan fails, and fails when the scan skipped a watch root (missing, not a directory, or not listable): once the scan's candidate sync commits, any candidates previously tracked under that root have been removed from tracking, as in every service cycle, while if the service's first root check finds none available it stops before the sync and candidates stay tracked; it says which. Check the root's mount and permissions, then run it again. |
+| `diagnose-unraid.sh` | Queries the qBittorrent API from inside the cleaner container and reports whether any flagged orphan is actually a live torrent. It does not look at `retention-remove` rows, which name live torrents by design. |
+| `fresh-check.sh` | Needs explicit `WATCH_PATHS` (it refuses inferred roots, whose names come from qBittorrent). Forces a fresh dry-run and prints, from that scan's result, the would-delete count and size, the count and byte total of every eligible row in the state database, the files per top-level folder (up to 25 folders; files directly in a watch root count under the root), and the hardlink counts of up to ten sample files; `FRESH_CHECK_LIST=1` prints the full list (paths only with `SHOW_PATHS=1`); the check does not write `last-run.json`. Forces `DRY_RUN=true` on its own scan; refuses to run unless the container's `DRY_RUN` resolves to true as the service parses it (unset counts as true; another invalid setting fails the scan step instead), stops if the scan fails, and fails when the scan skipped a watch root (missing, not a directory, or not listable): once the scan's candidate sync commits, any candidates previously tracked under that root have been removed from tracking, as in every service cycle, while if the service's first root check finds none available it stops before the sync and candidates stay tracked; it says which. Check the root's mount and permissions, then run it again. With seeding retention enabled its scan includes a dry retention pass, but the script neither summarizes it nor says when it stopped, and that pass is in neither the run report nor the log: for a preview, read those of the service's own cycles. |
 | `why-not-eligible.sh` | For candidates that never become eligible: evaluates the grace-window and file-age predicates separately per candidate from the state database, and compares the stored mtime with the file's live mtime. Stored and configured paths (`STATE_DB_PATH`, `REPORT_PATH`) are shown only with `SHOW_PATHS=1`. |
-| `disk-space-audit.sh` | Accounts for the download pool's space: free space under each watch root of the saved last-run report, the cleaner's effective cleanup settings (no credentials or URLs), the last-run report's counts, and from its state database the orphan candidates it tracks and lifetime counts of deleted orphan files, removed empty directories and dry-run previews. Stored and configured paths (`STATE_DB_PATH`, `REPORT_PATH`) are shown only with `SHOW_PATHS=1`. A last-run report larger than 64 MiB is reported as unreadable instead of being read. |
+| `disk-space-audit.sh` | Accounts for the download pool's space: free space under each watch root of the saved last-run report, the cleaner's effective cleanup settings (no credentials or URLs), the last-run report's counts, and from its state database the orphan candidates it tracks and lifetime counts of deleted orphan files, removed empty directories and dry-run previews (not of torrents removed by seeding retention). Stored and configured paths (`STATE_DB_PATH`, `REPORT_PATH`) are shown only with `SHOW_PATHS=1`. A last-run report larger than 64 MiB is reported as unreadable instead of being read. |
 
 Common real-world causes of a broken or misleading run:
 

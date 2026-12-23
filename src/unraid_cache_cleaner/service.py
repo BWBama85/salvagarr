@@ -1,4 +1,4 @@
-"""Scan orchestration and deletion logic."""
+"""Scan orchestration: orphan deletion, extraction and the seeding-retention pass."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from .planner import (
     with_protected_files,
 )
 from .qbittorrent import QbittorrentClient
+from .retention import RetentionPass
 from .scanner import scan_filesystem
 from .state import StateStore
 
@@ -44,6 +45,7 @@ class CleanerService:
         self.client = client
         self.state_store = state_store
         self.extractor = extractor
+        self.retention = RetentionPass(client, config, clock)
         self.clock = clock
         self.sleeper = sleeper
 
@@ -152,6 +154,18 @@ class CleanerService:
                     )
 
         self.state_store.record_actions(actions, now)
+
+        # The cleanup is on record before retention starts, so nothing that goes wrong there can lose it.
+        # The pass first judges the list fetched above, from which the protection plan was built too: what the
+        # plan protected for a torrent it removes was no orphan in this cycle.
+        retention_actions, retention_errors = self.retention.run(torrents)
+        actions.extend(retention_actions)
+        errors.extend(retention_errors)
+        try:
+            self.state_store.record_actions(retention_actions, self.clock())
+        except Exception as exc:  # noqa: BLE001 — the report must still say what was removed
+            LOGGER.exception("Retention actions could not be recorded")
+            errors.append(f"Retention actions are missing from the audit table: {type(exc).__name__}")
 
         report = RunReport(
             started_at=started_at,

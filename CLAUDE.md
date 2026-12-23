@@ -4,7 +4,7 @@ Guidance for Claude Code (and any agent) working in this repo.
 
 ## What this is
 
-`unraid-cache-cleaner` is a small, **stdlib-only Python** companion service for Unraid. It polls the qBittorrent WebUI API and safely deletes leftover files from a mounted download path after a grace window, and (in progress) reports Plex library duplicates so disk space can be reclaimed. It ships as a Docker image (`python:3.12-slim`) and an Unraid Community Applications template.
+`unraid-cache-cleaner` is a small, **stdlib-only Python** companion service for Unraid. It polls the qBittorrent WebUI API and safely deletes leftover files from a mounted download path after a grace window, optionally removes torrents that have met their tracker's seeding obligation, and (in progress) reports Plex library duplicates so disk space can be reclaimed. It ships as a Docker image (`python:3.12-slim`) and an Unraid Community Applications template.
 
 ## Architecture
 
@@ -20,7 +20,8 @@ Single package: `src/unraid_cache_cleaner/`.
 | `qbittorrent.py` | Minimal `urllib` WebUI client + `QbittorrentClientError` |
 | `scanner.py` | `os.walk` filesystem scan, symlink/glob skipping |
 | `planner.py` | Protection plan, path normalization, orphan detection |
-| `service.py` | Orchestration: scan cycle, deletion, JSON report, logging |
+| `retention.py` | Opt-in seeding retention: rule parser, the pure per-torrent verdict, the pass that removes torrents |
+| `service.py` | Orchestration: scan cycle, deletion, retention pass, JSON report, logging |
 | `state.py` | SQLite candidate/action persistence + the `mode=ro` readers the web pages use |
 | `fileio.py` | `atomic_write_text`: the temp-file + `os.replace` publish both report writers use |
 | `logbuffer.py` | The in-memory log ring buffer behind the web `/logs` page |
@@ -32,7 +33,7 @@ Tests live in `tests/` and run with `unittest`.
 
 - **Stdlib only. No third-party runtime dependencies.** `pyproject.toml` has no `[project.dependencies]`; keep it that way. HTTP is `urllib`, not `requests`.
 - **`Config` is a frozen dataclass with NO field defaults** (`config.py`), constructed field-by-field in tests. **Append new fields with defaults** so existing `Config(...)` calls and `from_env` keep working; wire each into `from_env()` and, if it's a persisted path, `ensure_directories()`.
-- **New external services subclass `http_client.JsonHttpClient`:** the shared `urllib` base owns opener construction (fail-closed redirect guard + TLS-verify toggle), the request/read/JSON-decode path, and the `HTTPError`/`URLError`/`OSError` → `*ClientError` taxonomy. A new client sets `service_name` + `error_class` (a custom `SomethingClientError(RuntimeError)`), supplies its credential via `_auth_headers()` (never in a URL), and overrides an `_on_*_error` hook only for a status-specific message. qBittorrent additionally uses `_extra_handlers()` (cookie jar) and keeps its own `_request` for the form-POST login + 403 reauth. No login secrets in logs.
+- **New external services subclass `http_client.JsonHttpClient`:** the shared `urllib` base owns opener construction (fail-closed redirect guard + TLS-verify toggle), the request/read/JSON-decode path, and the `HTTPError`/`URLError`/`OSError` → `*ClientError` taxonomy. A new client sets `service_name` + `error_class` (a custom `SomethingClientError(RuntimeError)`), supplies its credential via `_auth_headers()` (never in a URL), and overrides an `_on_*_error` hook only for a status-specific message. qBittorrent additionally uses `_extra_handlers()` (cookie jar) and keeps its own `_request` for the form POSTs (login, torrent removal) + 403 reauth. No login secrets in logs.
 - **`pathlib.Path` everywhere** (not string paths). Reuse `planner.normalize_path`.
 - **Per-module loggers:** `LOGGER = logging.getLogger(__name__)`. One compact structured summary line per run.
 - **Safety-first / fail-closed:** default to the safe mode (`DRY_RUN=true`; the Plex report is **read-only**). Missing credentials or mounts should stop with a clear message, not guess.

@@ -244,6 +244,11 @@ class CleanupTests(_Tmp):
         self.assertIn("No cleanup run recorded yet", body.decode("utf-8"))
         self.assertFalse(self.db.exists(), "a page load must never create the state DB")
 
+    def test_an_empty_candidate_list_speaks_of_orphan_files_only(self) -> None:
+        # With seeding retention, the last run on the same page can list a torrent to be removed.
+        self.store()
+        self.assertIn("No orphan file is waiting to be deleted.", self._ops().render_cleanup_html())
+
     def test_report_without_db_and_db_without_report_are_independent(self) -> None:
         (self.dir / "last-run.json").write_text(json.dumps(self.REPORT))
         only_report = self._ops().cleanup_api()

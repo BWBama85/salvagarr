@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import sqlite3
 import tempfile
 import sys
+import time
 import unittest
 from pathlib import Path
+from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -13,8 +17,11 @@ from unraid_cache_cleaner.config import Config
 from unraid_cache_cleaner.extractor import Extractor
 from unraid_cache_cleaner.models import TorrentRecord
 from unraid_cache_cleaner.planner import normalize_path
+from unraid_cache_cleaner.qbittorrent import QbittorrentClientError
+from unraid_cache_cleaner.retention import RetentionRule
 from unraid_cache_cleaner.service import CleanerService
 from unraid_cache_cleaner.state import StateExtractionLedger, StateStore
+from unraid_cache_cleaner.web.operations import validated_report
 
 
 class FakeClient:
@@ -205,6 +212,161 @@ class ExtractionServiceTests(unittest.TestCase):
             statuses = {(a.action, a.status) for a in report.actions}
             self.assertIn(("extract", "would_extract"), statuses)
             self.assertEqual(store.get_protected_extracted_paths(0.0, protect_seconds=10**9), set())
+
+
+class SeedingClient(FakeClient):
+    """Records every call, and what the audit table held at each tracker call. The call ``lost`` gets no answer."""
+
+    def __init__(self, torrents: list[TorrentRecord], save_path: Path, db_path: Path, *, lost: str = "") -> None:
+        super().__init__(torrents, save_path)
+        self._db_path, self._lost = db_path, lost
+        self.calls: list[str] = []
+        self.audited: list[list[tuple]] = []
+
+    def _record(self, call: str) -> None:
+        self.calls.append(call)
+        if call == self._lost:
+            raise QbittorrentClientError("Unable to connect to qBittorrent")
+
+    def fetch_torrents(self) -> list[TorrentRecord]:
+        self._record("torrents")
+        return super().fetch_torrents()
+
+    def fetch_default_save_path(self) -> Path:
+        self._record("save path")
+        return super().fetch_default_save_path()
+
+    def fetch_trackers(self, torrent_hash: str) -> tuple[str, ...]:
+        self.audited.append(_audit(self._db_path))
+        self._record(f"trackers {torrent_hash}")
+        return ("** [DHT] **", "https://tracker.example/key/announce")
+
+    def remove_torrent(self, torrent_hash: str) -> None:
+        self._record(f"remove {torrent_hash}")
+
+
+def _audit(db_path: Path, columns: str = "action, status, path, size, message") -> list[tuple]:
+    connection = sqlite3.connect(db_path)
+    try:
+        return connection.execute(f"SELECT {columns} FROM actions ORDER BY id").fetchall()
+    finally:
+        connection.close()
+
+
+class RetentionServiceTests(unittest.TestCase):
+    """The retention pass inside run_once (#164)."""
+
+    def setUp(self) -> None:
+        tempdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tempdir.cleanup)
+        self.watch_root, self.config_root = Path(tempdir.name, "data"), Path(tempdir.name, "config")
+        self.watch_root.mkdir()
+        self.config_root.mkdir()
+        self.orphan = self.watch_root / "orphan.txt"
+        self.orphan.write_text("orphan")
+        self.now = time.time() + 60
+
+    def _torrent(self, name: str, root: Optional[Path] = None, **facts: object) -> TorrentRecord:
+        content = (root or self.watch_root) / name
+        content.mkdir()
+        (content / "movie.mkv").write_text(name)
+        given: dict[str, object] = dict(
+            progress=1.0, ratio=1.5, seeding_time=60, active_time=60, size=1234, total_size=1234,
+            added_at=1, completed_at=1,
+        )
+        given.update(facts)
+        return TorrentRecord(name, name, "stalledUP", self.watch_root, content, **given)  # type: ignore[arg-type]
+
+    def _cycle(self, *torrents: TorrentRecord, lost: str = "", store: type = StateStore, **overrides: object):
+        """Run one cycle; its client, its published report and the audit table."""
+
+        overrides.setdefault("retention_enabled", True)
+        rule = RetentionRule("Example", frozenset({"tracker.example"}), 86400, 1.0)
+        config = _config(self.watch_root, self.config_root, retention_rules=(rule,), **overrides)
+        client = SeedingClient(list(torrents), self.watch_root, config.state_db_path, lost=lost)
+        state = store(config.state_db_path)
+        CleanerService(config, client, state, clock=lambda: self.now).run_once()  # type: ignore[arg-type]
+        report = validated_report(json.loads(config.report_path.read_text(encoding="utf-8")))
+        self.assertIsNotNone(report)  # the cleanup page accepts it
+        self.assertEqual(set(_audit(config.state_db_path, "occurred_at")), {(self.now,)})
+        return client, report, _audit(config.state_db_path)
+
+    @staticmethod
+    def _rows(report: dict) -> list[tuple]:
+        columns = ("action", "status", "path", "size", "message")
+        return [tuple(action[column] for column in columns) for action in report["actions"]]
+
+    def test_off_makes_only_the_calls_of_a_plain_cycle(self) -> None:
+        client, report, audit = self._cycle(self._torrent("done"), retention_enabled=False)
+        self.assertEqual(client.calls, ["torrents"])
+        self.assertEqual([row[:2] for row in audit], [("delete", "deleted")])
+        self.assertEqual((self._rows(report), report["errors"]), (audit, []))
+
+    def test_dry_run_previews_in_the_report_and_the_audit_and_removes_nothing(self) -> None:
+        client, report, audit = self._cycle(self._torrent("done"), self._torrent("stalled", progress=0.0), dry_run=True)
+        self.assertEqual(client.calls, ["torrents", "trackers done"])  # judged on the list of the cycle
+        self.assertEqual(
+            [row[:4] for row in audit],
+            [
+                ("delete", "would_delete", str(normalize_path(self.orphan)), 6),
+                ("retention-remove", "refused", str(self.watch_root / "stalled"), 1234),
+                ("retention-remove", "would_remove", str(self.watch_root / "done"), 1234),
+            ],
+        )
+        self.assertEqual(self._rows(report), audit)
+
+    def test_live_removals_are_recorded_with_their_rule_and_condition(self) -> None:
+        torrent = self._torrent("done")
+        elsewhere = self._torrent("elsewhere", self.config_root)  # in no watch root, and judged all the same
+        client, report, audit = self._cycle(torrent, elsewhere)
+        # What is about to be removed is judged on the list of the cycle first, then on a new one.
+        self.assertEqual(client.calls, [
+            "torrents", "trackers done", "trackers elsewhere", "torrents", "remove done", "remove elsewhere",
+        ])
+        self.assertEqual([row[:2] for row in audit[-2:]], [("retention-remove", "removed")] * 2)
+        self.assertIn("Example: ratio met", audit[-1][4])
+        self.assertEqual(self._rows(report), audit)
+        self.assertTrue((torrent.content_path / "movie.mkv").exists())  # not an orphan in this cycle
+
+    def test_the_pass_goes_by_the_clock_of_the_service(self) -> None:
+        self.now, added = time.time() + 864000, int(time.time())  # five days active are possible by this clock only
+        client, _report, _audit_rows = self._cycle(
+            self._torrent("done", added_at=added, completed_at=added, active_time=432000)
+        )
+        self.assertEqual(client.calls[-1], "remove done")
+
+    def test_a_stopped_pass_leaves_the_cleanup_recorded_and_is_named_in_the_report(self) -> None:
+        client, report, audit = self._cycle(self._torrent("a"), self._torrent("b"), lost="trackers b")
+        self.assertEqual(client.calls, ["torrents", "trackers a", "trackers b"])
+        self.assertFalse(self.orphan.exists())
+        self.assertEqual([row[:2] for row in audit], [("delete", "deleted")])
+        self.assertEqual(client.audited[0], audit)  # on record before the pass made its first call
+        self.assertEqual(self._rows(report), audit)
+        self.assertEqual(len(report["errors"]), 1)
+        self.assertIn("Unable to connect to qBittorrent", report["errors"][0])
+
+    def test_what_a_pass_removed_before_it_stopped_is_recorded(self) -> None:
+        client, report, audit = self._cycle(*map(self._torrent, "abc"), lost="remove b")
+        self.assertEqual(client.calls[-2:], ["remove a", "remove b"])
+        self.assertEqual(
+            [row[:2] for row in audit[1:]], [("retention-remove", "removed"), ("retention-remove", "failed")]
+        )
+        self.assertEqual((self._rows(report), len(report["errors"])), (audit, 1))
+
+    def test_a_removal_that_cannot_be_audited_is_still_reported(self) -> None:
+        class FullStore(StateStore):
+            def record_actions(self, actions, now):  # type: ignore[no-untyped-def]
+                if any(action.action == "retention-remove" for action in actions):
+                    raise sqlite3.OperationalError("database or disk is full")
+                super().record_actions(actions, now)
+
+        with self.assertLogs("unraid_cache_cleaner.service", "ERROR") as logs:
+            client, report, audit = self._cycle(self._torrent("done"), store=FullStore)
+        self.assertEqual(client.calls[-1], "remove done")
+        self.assertEqual([row[:2] for row in audit], [("delete", "deleted")])
+        self.assertEqual(self._rows(report)[-1][:2], ("retention-remove", "removed"))
+        self.assertEqual(report["errors"], ["Retention actions are missing from the audit table: OperationalError"])
+        self.assertIn("database or disk is full", logs.output[0])
 
 
 class ServiceTests(unittest.TestCase):
