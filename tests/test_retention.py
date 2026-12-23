@@ -1,13 +1,17 @@
-"""Seeding-retention tests: the per-torrent verdict (#160)."""
+"""Seeding-retention tests: the per-torrent verdict (#160) and whose data a torrent has (#218)."""
 
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from unraid_cache_cleaner.models import TorrentRecord
 from unraid_cache_cleaner.retention import (
     BY_NONE,
     BY_RATIO,
@@ -17,6 +21,8 @@ from unraid_cache_cleaner.retention import (
     REFUSED,
     RetentionRule,
     RetentionVerdict,
+    UnlocatedData,
+    data_sharers,
     judge,
 )
 
@@ -174,6 +180,116 @@ class HostMatchingTests(unittest.TestCase):
             with self.subTest(host=host):
                 verdict = _judge(*_announce(host), ratio=9.0)
                 self.assertEqual((verdict.status, verdict.reason), (REFUSED, f"announce host in no rule: {host}"))
+
+
+def _torrent(name: str, **facts: object) -> TorrentRecord:
+    """A finished torrent at rest, with a content path of its own, except for ``facts``."""
+
+    given: dict[str, object] = dict(
+        torrent_hash=f"id-{name}", name=name, state="stalledUP", save_path=Path("/data"),
+        content_path=Path("/data") / name, progress=1.0, size=1234, total_size=1234,
+    )
+    given.update(facts)
+    return TorrentRecord(**given)  # type: ignore[arg-type]
+
+
+class DataSharerTests(unittest.TestCase):
+    """Whose data a torrent has (#218)."""
+
+    def _sharers(self, *torrents: TorrentRecord) -> list[Optional[str]]:
+        """For each torrent, the name of the one it is said to share its data with."""
+
+        return [sharer and sharer.name for sharer in data_sharers(torrents)]
+
+    def test_equal_and_nested_content_paths_are_shared_whatever_the_other_torrent_is(self) -> None:
+        for path in ("/data/show", "/data/show/", "/data/x/../show", "/data/show/e01.mkv", "/data", "/"):
+            for facts in ({}, {"progress": 0.4, "state": "downloading"}, {"state": "error"}):
+                with self.subTest(path=path, facts=facts):
+                    show, twin = _torrent("show"), _torrent("twin", content_path=Path(path), **facts)
+                    self.assertEqual(self._sharers(show, twin), ["twin", "show"])
+                    self.assertEqual(self._sharers(twin, show), ["show", "twin"])
+
+    def test_no_torrent_is_named_as_its_own_sharer(self) -> None:
+        same = [_torrent("show", torrent_hash=f"id-{n}") for n in (1, 2, 3)]
+        sharers = data_sharers([*same, _torrent("alone")])
+        self.assertEqual([sharer and sharer.torrent_hash for sharer in sharers], ["id-2", "id-1", "id-1", None])
+
+    def test_a_neighbour_shares_nothing(self) -> None:
+        names = ("show", "show.extras", "Show", "sho")  # none of them is here, as on a mount only qBittorrent has
+        self.assertEqual(self._sharers(*map(_torrent, names)), [None] * 4)
+
+    def test_a_symbolic_link_does_not_hide_shared_data(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            real, folder, alias = Path(tempdir, "real"), Path(tempdir, "folder"), Path(tempdir, "alias")
+            (real / "sub").mkdir(parents=True)
+            folder.mkdir()
+            os.symlink(real / "sub", folder / "link")
+            os.symlink(Path(tempdir, "elsewhere"), folder / "gone")
+            os.symlink(folder, alias)
+            (folder / "file.mkv").touch()
+            for one, other in (
+                (folder / "a.mkv", alias / "a.mkv"),
+                (folder, folder / "link" / "a.mkv"),
+                (folder, alias / "link" / "a.mkv"),  # through the folder, which neither end of the path shows
+                (real / "sub", folder / "link" / "a.mkv"),
+                (real, folder / "link" / "a.mkv"),
+                (Path(tempdir, "elsewhere"), folder / "gone"),  # a link to what is not there (yet)
+                (folder / "file.mkv", folder / "file.mkv" / "file.mkv"),  # nor can anything be below a file
+                (folder, folder / ("x" * 256)),  # or under a name this long
+            ):
+                with self.subTest(one=one, other=other):
+                    pair = _torrent("a", content_path=one), _torrent("b", content_path=other)
+                    self.assertEqual(self._sharers(*pair), ["b", "a"])
+            beside = _torrent("a", content_path=real / "other"), _torrent("b", content_path=folder / "link" / "a.mkv")
+            self.assertEqual(self._sharers(*beside), [None, None])
+
+    def _assert_unlocated(self, reason: str, **facts: object) -> None:
+        """One torrent whose data cannot be located leaves no answer about any other."""
+
+        for torrents in ((_torrent("done"), _torrent("other", **facts)), (_torrent("other", **facts),)):
+            with self.assertRaises(UnlocatedData) as raised:
+                data_sharers(torrents)
+            self.assertIn(reason, str(raised.exception))
+
+    def test_a_torrent_that_may_not_be_where_it_is_listed_is_not_located(self) -> None:
+        # Its data can already be where another torrent, which shares it, was moved a moment ago. A restart cuts
+        # such a relocation short: what still waited is checked, and then misses its files.
+        for state, progress in (("moving", 1.0), ("moving", 0.99), ("checkingResumeData", 0.0), ("missingFiles", 0.0)):
+            with self.subTest(state=state, progress=progress):
+                self._assert_unlocated(f"other as {state}", state=state, progress=progress)
+
+    def test_a_content_path_that_was_not_reported_is_no_place(self) -> None:
+        reason = "no usable content path for other"
+        self._assert_unlocated(reason, content_path=Path("relative"))
+        for size, total_size in ((1234, 1234), (None, None), (0, 1234)):
+            with self.subTest(size=size, total_size=total_size):
+                self._assert_unlocated(reason, content_path_reported=False, size=size, total_size=total_size)
+
+    def test_a_torrent_without_metadata_is_taken_to_be_where_its_name_points(self) -> None:
+        # It has no data yet, and qBittorrent reports no path for it: the client's guess is all there is.
+        waiting = dict(state="metaDL", progress=0.0, size=0, total_size=None, content_path_reported=False)
+        self.assertEqual(self._sharers(_torrent("magnet", **waiting), _torrent("done")), [None, None])
+        there = _torrent("magnet", content_path=Path("/data/done"), **waiting)
+        self.assertEqual(self._sharers(there, _torrent("done")), ["done", "magnet"])
+
+    def test_a_loop_of_links_cannot_be_followed(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            os.symlink("loop", Path(tempdir, "loop"))
+            for path in (Path(tempdir, "loop"), Path(tempdir, "loop", "show")):
+                with self.subTest(path=path):
+                    self._assert_unlocated("the content path of other cannot be followed: ", content_path=path)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can look into every folder")
+    def test_a_folder_the_cleaner_may_not_enter_cannot_be_followed(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            private = Path(tempdir, "private")
+            private.mkdir()
+            os.symlink("/data", private / "link")
+            private.chmod(0)
+            try:
+                self._assert_unlocated("Permission denied", content_path=private / "link" / "done")
+            finally:
+                private.chmod(0o700)
 
 
 if __name__ == "__main__":
