@@ -285,6 +285,11 @@ class OperationsViewer:
             LOGGER.warning("reading the extraction ledger for navigation failed", exc_info=True)
             return False
 
+    def extraction_recorded(self) -> bool:
+        """Whether the ledger holds a row, also while extraction is off."""
+
+        return bool(self._call(self._extraction_has_rows, "extraction ledger"))
+
     # -- sources ---------------------------------------------------------------- #
 
     @staticmethod

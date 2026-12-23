@@ -23,6 +23,7 @@ from ..state import CleanupStateReader, ExtractionLedgerReader, WebActionHistory
 from ..web_actions import ReclaimService, ReclaimTarget
 from ..web_rescan import RESCAN_STARTED, ReportRescanService, RescanStatus
 from .components import _as_int
+from .dashboard import dashboard_payload
 from .layout import (
     NavEntry,
     NavItems,
@@ -283,6 +284,17 @@ class _Handler(BaseHTTPRequestHandler):
         an unauthorized request never triggers a report read."""
 
         return not self._report_auth_required or self._reclaim_credential_ok()
+
+    def _dashboard(self) -> dict:
+        """The overview for this request: the reclaim rows only when it may read the history."""
+
+        service = self._reclaim
+        return dashboard_payload(
+            self._operations,
+            self._viewer,
+            web_actions_dry_run=service.dry_run if service is not None and service.enabled else None,
+            history_authorized=self._history_view_authorized(),
+        )
 
     def _can_unlock(self) -> bool:
         """Whether the no-JS unlock form can actually mint a session — a reclaim service
@@ -1033,6 +1045,10 @@ def _get_health_api(handler: _Handler, path: str) -> tuple:
     return _json(dict(verdict, web={"status": "ok"}))
 
 
+def _get_dashboard_api(handler: _Handler, path: str) -> tuple:
+    return _json(handler._dashboard())
+
+
 def _get_cleanup_html(handler: _Handler, path: str) -> tuple:
     return _html(handler._operations.render_cleanup_html(nav=handler._nav()))
 
@@ -1071,6 +1087,9 @@ _GET_ROUTES: Tuple[Route, ...] = (
     Route((extraction_page.API_PATH,), _get_extraction_api, _GATE_REPORT),
     Route((logs_page.PATH,), _get_logs_html, _GATE_LOGS, logs_page.NAV, form_self=True),
     Route((logs_page.API_PATH,), _get_logs_api, _GATE_LOGS),
+    # Figures and paths of the report and the cleanup page, so it is gated as they are. Its
+    # reclaim rows also stand behind the history gate, which ``_dashboard`` asks before it reads them.
+    Route(("/api/dashboard",), _get_dashboard_api, _GATE_REPORT),
     Route(("/healthz",), _get_healthz),
     Route(("/api/health",), _get_health_api),
 )
@@ -1277,7 +1296,7 @@ def build_server(
     # 403 unlock form can never mint a session, so surface it loudly.
     if config.web_action_report_auth and not (actions_enabled and config.web_action_token):
         LOGGER.warning(
-            "WEB_ACTION_REPORT_AUTH is set but %s; the report, cleanup, extraction and logs "
+            "WEB_ACTION_REPORT_AUTH is set but %s; the report, dashboard, cleanup, extraction and logs "
             "views will be denied to every request — including the unlock form — until both "
             "are in place",
             "web actions are disabled (set WEB_ENABLE_ACTIONS=true)"

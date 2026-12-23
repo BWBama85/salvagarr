@@ -61,6 +61,13 @@ CLAIM_TTL_SECONDS = 7200
 #: rows in the shared ``actions`` table.
 _WEB_RECLAIM_LIKE = "web-reclaim:%"
 
+#: The web pages' two newest-first lists: the cleaner's own actions and the web reclaims. Each
+#: names its rows as the partial index it is read from does (``ix_actions_cleanup``,
+#: ``ix_actions_web_reclaim``), in literals: a bound ``LIKE`` pattern would not match the index.
+_CLEANUP_ROWS = "action IN ('delete', 'rmdir', 'extract')"
+_WEB_RECLAIM_ROWS = f"action LIKE '{_WEB_RECLAIM_LIKE}'"
+_NEWEST = "SELECT path, action, status, size, message, occurred_at{} FROM actions WHERE {} ORDER BY occurred_at DESC, id DESC LIMIT ?"
+
 #: Hard cap on the history the read-only endpoint returns, so a page load can never
 #: pull an unbounded audit table into memory regardless of the requested limit.
 _ACTION_HISTORY_MAX = 1000
@@ -89,7 +96,7 @@ _WEB_ROW_MAX = 1000
 #: How many archives the extraction page shows as failed: those the ledger does not hold whose
 #: latest outcome, a dry run's ``would_extract`` aside, is a failure. The page ranks the whole
 #: history to say so; this reads the failed rows (``ix_actions_failed_extract``) and the history of
-#: their paths. The statuses are literals because a bound parameter would not match that index.
+#: their paths. The statuses are literals so that the planner knows them and can match that index.
 _FAILED_ARCHIVES = f"""
     SELECT COUNT(*) FROM (
         SELECT DISTINCT path FROM actions WHERE action = 'extract' AND status = '{FAILED}'
@@ -191,8 +198,7 @@ class WebActionHistoryReader(_ReadOnlyStore):
     """The web-reclaim audit rows for ``/actions`` + ``/api/actions`` (#62).
 
     Only ``web-reclaim:*`` rows (not the cleaner's/extractor's own), ordered
-    ``occurred_at DESC, id DESC`` and capped; ``ix_actions_occurred_at`` lets the query
-    walk newest-first and stop at the ``LIMIT``.
+    ``occurred_at DESC, id DESC`` and capped.
     """
 
     def __init__(self, db_path: Path, *, limit: int = 200) -> None:
@@ -202,17 +208,8 @@ class WebActionHistoryReader(_ReadOnlyStore):
     def __call__(self) -> Optional[list[dict]]:
         if self._limit == 0:
             return None
-        return self._read(
-            lambda conn: [
-                dict(row)
-                for row in conn.execute(
-                    "SELECT path, action, status, size, message, occurred_at "
-                    "FROM actions WHERE action LIKE ? "
-                    "ORDER BY occurred_at DESC, id DESC LIMIT ?",
-                    (_WEB_RECLAIM_LIKE, self._limit),
-                )
-            ]
-        )
+        query = _NEWEST.format("", _WEB_RECLAIM_ROWS)
+        return self._read(lambda conn: [dict(row) for row in conn.execute(query, (self._limit,))])
 
 
 class CleanupStateReader(_ReadOnlyStore):
@@ -239,12 +236,7 @@ class CleanupStateReader(_ReadOnlyStore):
         observed = "observed_size" if "observed_size" in {
             row[1] for row in conn.execute("PRAGMA table_info(actions)")
         } else "NULL AS observed_size"
-        actions = conn.execute(
-            f"SELECT path, action, status, size, message, occurred_at, {observed} FROM actions "
-            "WHERE action IN ('delete', 'rmdir', 'extract') "
-            "ORDER BY occurred_at DESC, id DESC LIMIT ?",
-            (self._limit,),
-        ).fetchall()
+        actions = conn.execute(_NEWEST.format(f", {observed}", _CLEANUP_ROWS), (self._limit,)).fetchall()
         return {
             "candidates": [dict(row) for row in candidates],
             "candidate_count": len(candidates),
@@ -571,16 +563,18 @@ class StateStore:
                 )
                 """
             )
-            # Index for the read-only web history query (#62): a plain index on
-            # ``occurred_at`` implicitly carries the rowid (= ``id``), so traversing it
-            # in reverse yields ``occurred_at DESC, id DESC`` directly — the planner
-            # walks newest-first, applies the ``action LIKE 'web-reclaim:%'`` filter,
-            # and stops at the ``LIMIT`` instead of scanning and sorting the whole
-            # (potentially large) shared actions table on every page load. Created
-            # here so an existing store gains it on the next open (additive migration).
-            self._connection.execute(
-                "CREATE INDEX IF NOT EXISTS ix_actions_occurred_at ON actions(occurred_at)"
-            )
+            # One index for each of the web pages' newest-first lists (#62, #116), which the
+            # dashboard (#120) reads on every visit. An index on ``occurred_at`` implicitly
+            # carries the rowid (= ``id``), so traversing it in reverse yields ``occurred_at
+            # DESC, id DESC`` directly and stops at the ``LIMIT``. It holds the rows of its list
+            # alone: a table can hold few of them among very many others (seeding retention can
+            # add rows in every cycle), and an index over all would be walked to its end. That
+            # one is dropped, as nothing else read it. An existing store changes on the next open.
+            self._connection.execute("DROP INDEX IF EXISTS ix_actions_occurred_at")
+            for name, rows in (("cleanup", _CLEANUP_ROWS), ("web_reclaim", _WEB_RECLAIM_ROWS)):
+                self._connection.execute(
+                    f"CREATE INDEX IF NOT EXISTS ix_actions_{name} ON actions(occurred_at) WHERE {rows}"
+                )
             # Secondary index on ``path`` for the startup staging-reconciliation sweep
             # (#74): it looks up the recent ``web-reclaim:*`` rows for one media path to
             # tell a committed-purge leftover (→ remove) from a crash-mid-move staging

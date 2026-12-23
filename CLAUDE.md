@@ -26,7 +26,7 @@ Single package: `src/unraid_cache_cleaner/`.
 | `health.py` | The pure health verdict over the web payloads, and its one line for the `healthcheck` subcommand |
 | `fileio.py` | `atomic_write_text`: the temp-file + `os.replace` publish both report writers use |
 | `logbuffer.py` | The in-memory log ring buffer behind the web `/logs` page |
-| `web/` | Web GUI package: `server.py` (route table, gates, CSP), `security.py`, `viewer.py`, `layout.py` (shell + nav + tokens), `components.py`, `operations.py` (cleanup/extraction/logs payloads), `pages/` (one module per page) |
+| `web/` | Web GUI package: `server.py` (route table, gates, CSP), `security.py`, `viewer.py`, `layout.py` (shell + nav + tokens), `components.py`, `operations.py` (cleanup/extraction/logs payloads), `dashboard.py` (the overview payload), `pages/` (one module per page) |
 
 Tests live in `tests/` and run with `unittest`.
 

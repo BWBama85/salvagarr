@@ -1,8 +1,8 @@
 """Web GUI for the Plex duplicate report and its action layer (#34, #115).
 
 The project's only inbound listener. GETs never regenerate the report or reach Plex;
-the GETs that touch SQLite (action history, cleanup, extraction, the health verdict while
-extraction is on, and the extraction nav check while it is off) read through a ``mode=ro``,
+the GETs that touch SQLite (action history, cleanup, extraction, the dashboard, the health
+verdict while extraction is on, and the extraction nav check while it is off) read through a ``mode=ro``,
 query-only connection that can never create or write the DB. The database's recent-action
 lists are capped and the nav check is existence queries; the candidate and extraction views
 read their full result sets, and the cleanup view also returns the last run's own actions
@@ -17,6 +17,7 @@ Package layout:
 * :mod:`.security` — pure CSP, CSRF/origin and Host-allow-list policy.
 * :mod:`.viewer` — report/history providers and the per-request viewer.
 * :mod:`.operations` — cleanup/extraction/logs payloads (#116-#118).
+* :mod:`.dashboard` — the overview over the last run, the report, both histories and the health verdict (#120).
 * :mod:`.layout` — shell, design tokens, navigation registry types.
 * :mod:`.components` — escaping, byte/time formatting, tiles.
 * :mod:`.pages` — one module per page (renderer + ``NAV`` entry).
