@@ -615,6 +615,82 @@ class CleanupTests(_Tmp):
         self.assertEqual(reads, [], "a request the report gate refuses read gated data")
 
 
+class HealthApiTests(_Tmp):
+    """#166: the health verdict as JSON, for a reader without a credential."""
+
+    def _sources(self, *, errors=()) -> dict:
+        """Files that name paths everywhere a path can stand, and the two viewers over them."""
+
+        watch, media = self.dir / "downloads", self.dir / "library"
+        (self.dir / "last-run.json").write_text(json.dumps(dict(
+            CleanupTests.REPORT, watch_roots=[str(watch)], errors=list(errors),
+            warnings=[f"skipped {watch}"],
+            actions=[{"path": str(watch / "a.mkv"), "action": "delete", "status": "would_delete", "size": 1,
+                      "message": str(watch)}],
+        )))
+        (self.dir / "plex-duplicates.json").write_text(json.dumps({
+            "generated_at": NOW - 20, "errors": [], "groups": [{"title": "T", "copies": [{"file": str(media / "t.mkv")}]}],
+        }))
+        self.store().record_actions(
+            [ActionRecord(watch / f"{n}.rar", "extract", "failed", 0, f"cannot open {watch}") for n in range(3)], NOW - 5
+        )
+        ledger = ExtractionLedgerReader(self.db)
+        return {
+            "operations": OperationsViewer(
+                report=RunReportReader(self.dir / "last-run.json"), cleanup_state=CleanupStateReader(self.db),
+                extraction_ledger=ledger, failed_extractions=ledger.failed_count, extract_enabled=True,
+                poll_interval_seconds=300, clock=lambda: NOW,
+            ),
+            "viewer": DuplicateReportViewer(file_report_provider(self.dir / "plex-duplicates.json")),
+        }
+
+    def test_the_verdict_agrees_with_the_other_apis(self) -> None:
+        sources = self._sources()
+        with _serve(sources["operations"], viewer=sources["viewer"]) as base:
+            status, headers, body = _fetch(base + "/api/health")
+            cleanup = json.loads(_fetch(base + "/api/cleanup")[2])
+            extraction = json.loads(_fetch(base + "/api/extraction")[2])
+            report = json.loads(_fetch(base + "/api/report")[2])
+        health = json.loads(body)
+        self.assertEqual((status, headers["Content-Type"]), (200, "application/json; charset=utf-8"))
+        self.assertEqual((health["status"], health["web"]), ("ok", {"status": "ok"}))
+        self.assertEqual(health["cleanup"]["last_finished_at"], cleanup["report"]["finished_at"])
+        self.assertEqual(health["report"]["generated_at"], report["report"]["generated_at"])
+        self.assertEqual(health["extraction"], {"enabled": True, "failed_count": extraction["counts"]["failed"]})
+        self.assertEqual(extraction["counts"]["failed"], 3)
+
+    def test_the_body_names_no_path_even_when_every_source_does(self) -> None:
+        sources = self._sources(errors=[f"cannot read {self.dir}"])
+        with _serve(sources["operations"], viewer=sources["viewer"]) as base:
+            status, _, body = _fetch(base + "/api/health")
+        self.assertEqual((status, json.loads(body)["status"]), (200, "degraded"))  # 200 whatever the state
+        self.assertEqual(json.loads(body)["cleanup"]["error_count"], 1)
+        self.assertNotIn(b"/", body)
+        self.assertNotIn(b"cannot read", body)
+
+    def test_it_needs_no_credential_but_a_known_host(self) -> None:
+        sources = self._sources()
+        service = wa._service(wa._untracked_payload())
+        with _serve(sources["operations"], viewer=sources["viewer"], reclaim_service=service, report_auth=True,
+                    history_auth=True, allowed_hosts=("tower.local",)) as base:
+            for path in ("/", "/api/report", "/api/cleanup", "/api/extraction"):
+                self.assertEqual(_fetch(base + path)[0], 403, path)
+            status, _, body = _fetch(base + "/api/health")
+            named = _fetch(base + "/api/health", {"Host": "tower.local"})[0]
+            stranger = _fetch(base + "/api/health", {"Host": "evil.example"})
+            head = urllib.request.urlopen(urllib.request.Request(base + "/api/health", method="HEAD"), timeout=5)
+        self.assertEqual((status, json.loads(body)["status"], named, head.status), (200, "ok", 200, 200))
+        self.assertEqual(stranger[0], 403)
+        self.assertNotIn(b"last_finished_at", stranger[2])
+
+    def test_without_sources_it_is_unknown(self) -> None:
+        with _serve(None) as base:
+            status, _, body = _fetch(base + "/api/health")
+            liveness = _fetch(base + "/healthz")
+        self.assertEqual((status, json.loads(body)["status"], json.loads(body)["web"]), (200, "unknown", {"status": "ok"}))
+        self.assertEqual((liveness[0], liveness[2]), (200, b"ok\n"))
+
+
 class AtomicReportWriterTests(_Tmp):
     def test_publishes_readable_json_and_keeps_old_file_on_failure(self) -> None:
         target = self.dir / "last-run.json"
