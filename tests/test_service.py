@@ -129,6 +129,32 @@ class ExtractionServiceTests(unittest.TestCase):
             statuses = {(a.action, a.status) for a in report.actions}
             self.assertIn(("extract", "extracted"), statuses)
 
+    def test_output_is_kept_when_another_file_of_the_archive_cannot_be_looked_up(self) -> None:
+        class TwoFileTool(FakeExtractTool):
+            def extract(self, archive: Path, dest_dir: Path) -> None:
+                super().extract(archive, dest_dir)
+                (dest_dir / "extra.mkv").write_text("extracted")
+
+        with tempfile.TemporaryDirectory() as tempdir:
+            watch_root, config_root = Path(tempdir) / "data", Path(tempdir) / "config"
+            job = watch_root / "job"
+            job.mkdir(parents=True)
+            config_root.mkdir()
+            (job / "release.rar").write_text("rar")
+            torrent = TorrentRecord(
+                torrent_hash="abc", name="release.rar", state="uploading", save_path=watch_root,
+                content_path=job / "release.rar", progress=1.0,
+            )
+            config = _config(watch_root, config_root, extract_enabled=True, protect_single_file_parent_dirs=False)
+            service = self._service(config, [torrent], watch_root, TwoFileTool())
+
+            with failing_lookup(job / "extra.mkv"):
+                report = service.run_once()
+
+            self.assertEqual([(a.action, a.status) for a in report.actions], [("extract", "failed")])
+            self.assertTrue((job / "release.mkv").exists())
+            self.assertTrue((job / "extra.mkv").exists())
+
     def test_fresh_output_protected_even_when_window_is_zero(self) -> None:
         # With EXTRACT_PROTECT_SECONDS=0 the persisted-window query protects
         # nothing, yet this cycle's just-extracted media must still survive — the

@@ -523,12 +523,13 @@ class Extractor:
             return ExtractionResult(archive, FAILED, str(exc))
 
         # The produced files are identified first (a cheap filesystem walk), then
-        # persisted. If persistence fails (e.g. a concurrent run holds the ledger
-        # DB lock), release the claim so the next cycle re-extracts and re-records —
-        # but still surface the produced paths as ``outputs`` so this cycle protects
-        # the media it just wrote rather than deleting it as an orphan.
+        # persisted. If one of them cannot be looked up, or persistence fails (e.g. a
+        # concurrent run holds the ledger DB lock), release the claim so the next cycle
+        # re-extracts and re-records — but still surface the produced paths as
+        # ``outputs`` so this cycle protects the media it just wrote rather than
+        # deleting it as an orphan.
         try:
-            new_files = self._finalize_output(archive, dest_dir, before_files, before_dirs)
+            new_files, failure = self._finalize_output(archive, dest_dir, before_files, before_dirs)
         except Exception as exc:  # noqa: BLE001 - keep the archive, retry next run
             if claim_token is not None:
                 self.ledger.release(archive, token=claim_token)
@@ -536,22 +537,24 @@ class Extractor:
                 archive, FAILED, f"post-extraction bookkeeping failed: {exc}"
             )
 
-        if self.ledger is not None:
+        if failure is None and self.ledger is not None:
             # ``created_at`` is stamped now, at completion, so a slow extraction
             # does not age its output past the protection window before this cycle
             # can protect it.
             try:
                 self.ledger.complete(archive, new_files, self.clock(), token=claim_token)
             except Exception as exc:  # noqa: BLE001 - keep the archive, retry next run
-                if claim_token is not None:
-                    self.ledger.release(archive, token=claim_token)
-                return ExtractionResult(
-                    archive,
-                    FAILED,
-                    f"post-extraction bookkeeping failed: {exc}",
-                    output_dir=dest_dir,
-                    outputs=new_files,
-                )
+                failure = exc
+        if failure is not None:
+            if claim_token is not None:
+                self.ledger.release(archive, token=claim_token)
+            return ExtractionResult(
+                archive,
+                FAILED,
+                f"post-extraction bookkeeping failed: {failure}",
+                output_dir=dest_dir,
+                outputs=new_files,
+            )
         return ExtractionResult(
             archive, EXTRACTED, "extracted", output_dir=dest_dir, outputs=new_files
         )
@@ -562,8 +565,13 @@ class Extractor:
         dest_dir: Path,
         before_files: "Dict[Path, Tuple[float, int]]",
         before_dirs: set,
-    ) -> Tuple[Path, ...]:
+    ) -> Tuple[Tuple[Path, ...], Optional[Exception]]:
         """One post-extraction walk: record the produced files and chown them.
+
+        Returns them with the first lookup that failed, or ``None``. After a failed one
+        it is not known what the archive produced, so it must not be recorded as done.
+        A file that cannot be looked up is returned as produced, so that the caller
+        protects it along with the rest.
 
         A file counts as *produced* when its path is new, when its ``(mtime, size)``
         fingerprint changed since the pre-extraction snapshot, **or** when the
@@ -582,19 +590,23 @@ class Extractor:
         untouched siblings, which for a loose archive at a watch root would be the
         whole mount — and symlinks are never followed. A chown miss is warned once
         and never aborts output collection: freshly extracted media must be
-        protected even when the process lacks ``CAP_CHOWN``. An entry that cannot be
-        looked up raises ``OSError``: what the archive produced is then not known, so
-        it must not be recorded as done.
+        protected even when the process lacks ``CAP_CHOWN``.
         """
 
         expected_members = self._expected_member_paths(archive, dest_dir)
         owner = self._resolve_owner()
         produced: List[Path] = []
+        failure: Optional[Exception] = None
         chown_ok = owner is not None
         for current_root, dirs, files in os.walk(dest_dir):
             for name in files:
                 path = Path(current_root) / name
-                found = stat_or_none(path, follow_symlinks=False)
+                try:
+                    found = stat_or_none(path, follow_symlinks=False)
+                except OSError as exc:
+                    failure = failure or exc
+                    produced.append(path)
+                    continue
                 if found is None or stat.S_ISLNK(found.st_mode):
                     continue
                 fingerprint = (found.st_mtime, found.st_size)
@@ -609,11 +621,15 @@ class Extractor:
                 path = Path(current_root) / name
                 if not chown_ok or path in before_dirs:
                     continue
-                found = stat_or_none(path, follow_symlinks=False)
+                try:
+                    found = stat_or_none(path, follow_symlinks=False)
+                except OSError as exc:
+                    failure = failure or exc
+                    continue
                 if found is None or stat.S_ISLNK(found.st_mode):
                     continue
                 chown_ok = self._chown_entry(path, owner, dest_dir)
-        return tuple(produced)
+        return tuple(produced), failure
 
     def _expected_member_paths(self, archive: Path, dest_dir: Path) -> "frozenset[Path]":
         """The archive's members mapped to normalized paths under ``dest_dir``.

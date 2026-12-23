@@ -570,15 +570,22 @@ class LedgerIdempotencyTests(unittest.TestCase):
     def test_an_output_that_cannot_be_looked_up_is_a_failure_and_retries(self) -> None:
         with _Fixture() as fx:
             fx.write_rar("rel/movie.rar")
-            media = fx.watch_root / "rel" / "movie.mkv"
-            extractor = self._extractor(fx, StateStore(fx.config().state_db_path))
+            media = {fx.watch_root / "rel" / name for name in ("movie.mkv", "extra.mkv")}
 
-            with failing_lookup(media):
-                results = extractor.extract_all((fx.watch_root,), dry_run=False)
-            self.assertEqual([r.status for r in results], ["failed"])
+            class TwoFileTool(FakeTool):
+                def extract(self, archive: Path, dest_dir: Path) -> None:
+                    super().extract(archive, dest_dir)
+                    (dest_dir / "extra.mkv").write_text("extracted")
 
-            results = extractor.extract_all((fx.watch_root,), dry_run=False)
-            self.assertEqual([(r.status, r.outputs) for r in results], [("extracted", (normalize_path(media),))])
+            ledger = StateExtractionLedger(StateStore(fx.config().state_db_path))
+            extractor = Extractor(fx.config(), tool=TwoFileTool(), ledger=ledger)
+
+            with failing_lookup(fx.watch_root / "rel" / "extra.mkv"):
+                (failed,) = extractor.extract_all((fx.watch_root,), dry_run=False)
+            self.assertEqual((failed.status, set(failed.outputs)), ("failed", media))  # both are protected this cycle
+
+            (again,) = extractor.extract_all((fx.watch_root,), dry_run=False)
+            self.assertEqual((again.status, set(again.outputs)), ("extracted", media))
 
     def test_extraction_records_protected_output_files(self) -> None:
         with _Fixture() as fx:
