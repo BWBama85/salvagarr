@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # for a run by module name
 
 from _failing_lookup import failing_lookup
 from unraid_cache_cleaner.config import Config
