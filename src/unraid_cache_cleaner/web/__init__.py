@@ -33,7 +33,7 @@ from .pages.duplicates import (
 )
 from .pages.rescan import render_rescan_status_html, render_rescan_unavailable_html
 from .pages.unlock import render_history_locked_html, render_report_locked_html
-from .server import DuplicateReportServer, build_server
+from .server import DuplicateReportServer, build_server, default_operations
 from .viewer import (
     ActionHistoryProvider,
     DuplicateReportViewer,
@@ -48,6 +48,7 @@ __all__ = [
     "OperationsViewer",
     "ReportProvider",
     "build_server",
+    "default_operations",
     "file_report_provider",
     "render_actions_html",
     "render_history_locked_html",

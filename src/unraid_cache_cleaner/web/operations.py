@@ -21,6 +21,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs
 
 from ..extractor import DEFERRED_INCOMPLETE, EXTRACTED, FAILED, FUTURE_MTIME_MESSAGES
+from ..health import health_verdict
 from ..logbuffer import RingBufferHandler
 from ..state import CLAIM_TTL_SECONDS
 from .components import _number
@@ -136,8 +137,8 @@ class RunReportReader:
     opening a data stream on anything else (see ``_open_regular``). A parsed version is
     cached against its device, inode, mtime and size, parsed once even when requests arrive
     together, and published only if the path still names it after the read. A read that
-    fails is not cached, so the next request retries it. This reader is display-only; the
-    Plex reclaim path keeps its own provider.
+    fails is not cached, so the next request retries it. It feeds the page and the health
+    verdict, never a deletion: the Plex reclaim path keeps its own provider.
     """
 
     def __init__(self, path: Path) -> None:
@@ -241,22 +242,26 @@ class OperationsViewer:
         cleanup_state: Optional[CleanupStateProvider] = None,
         extraction_ledger: Optional[ExtractionLedgerProvider] = None,
         extraction_has_rows: Optional[Callable[[], bool]] = None,
+        failed_extractions: Optional[Callable[[], Optional[int]]] = None,
         log_buffer: Optional[RingBufferHandler] = None,
         orphan_grace_seconds: int = 0,
         min_file_age_seconds: int = 0,
         extract_enabled: bool = False,
         extract_protect_seconds: int = 0,
+        poll_interval_seconds: int = 0,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._report = report
         self._cleanup_state = cleanup_state
         self._extraction_ledger = extraction_ledger
         self._extraction_has_rows = extraction_has_rows
+        self._failed_extractions = failed_extractions
         self._log_buffer = log_buffer
         self._grace = int(orphan_grace_seconds)
         self._min_age = int(min_file_age_seconds)
         self._extract_enabled = bool(extract_enabled)
         self._protect = int(extract_protect_seconds)
+        self._poll_interval = poll_interval_seconds
         self._clock = clock
 
     # -- nav predicates (must never raise) ------------------------------------ #
@@ -304,23 +309,31 @@ class OperationsViewer:
 
     # -- cleanup (#116) --------------------------------------------------------- #
 
-    def cleanup_api(self) -> dict:
-        now = self._clock()
+    def _last_run(self) -> dict:
+        """The cleanup payload's run-report half. It opens no database."""
+
         read = self._call(self._report, "cleanup run report")
         status, report = read if isinstance(read, tuple) and len(read) == 2 else (REPORT_MISSING, None)
         report = report if status == REPORT_OK and isinstance(report, dict) else None
-        state = self._call(self._cleanup_state, "cleanup state")
-        state = state if isinstance(state, dict) else None
-        candidates = [self._candidate(row, now) for row in (state or {}).get("candidates", [])]
         return {
-            # #116: false when either source is missing; each half is still returned on its own.
-            "available": report is not None and state is not None,
             "report_available": report is not None,
             # A report file that exists but is not a run report the service writes, or that
             # this process cannot read.
             "report_malformed": status == REPORT_MALFORMED,
             "report_unreadable": status == REPORT_UNREADABLE,
             "report": report,
+        }
+
+    def cleanup_api(self) -> dict:
+        now = self._clock()
+        last_run = self._last_run()
+        state = self._call(self._cleanup_state, "cleanup state")
+        state = state if isinstance(state, dict) else None
+        candidates = [self._candidate(row, now) for row in (state or {}).get("candidates", [])]
+        return {
+            # #116: false when either source is missing; each half is still returned on its own.
+            "available": last_run["report_available"] and state is not None,
+            **last_run,
             "state_available": state is not None,
             "now": now,
             "orphan_grace_seconds": self._grace,
@@ -502,6 +515,19 @@ class OperationsViewer:
 
     def render_extraction_html(self, *, nav: Optional[NavItems] = None) -> str:
         return self._render(self.extraction_api, extraction_page.render_extraction_html, "extraction", nav)
+
+    # -- health (#119) ---------------------------------------------------------- #
+
+    def health(self, report: dict) -> dict:
+        """The health verdict, given the Plex report's API payload. The database is opened
+        only while extraction is on, and then for the failed count alone: a check that runs
+        every minute must not load every candidate or rank the whole action history."""
+
+        failed = self._call(self._failed_extractions, "failed extractions") if self._extract_enabled else None
+        return health_verdict(
+            self._last_run(), report, extract_enabled=self._extract_enabled, failed_extractions=failed,
+            now=self._clock(), poll_interval_seconds=self._poll_interval,
+        )
 
     # -- logs (#118) ------------------------------------------------------------ #
 

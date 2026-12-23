@@ -76,6 +76,10 @@ Seeding retention: the rule type and its parser (`RETENTION_RULES`), `judge`, th
 
 Coordinates one scan cycle or an endless polling loop, applies deletion policy, removes empty directories, runs the retention pass, and writes the latest report.
 
+### `health.py`
+
+The health verdict: `ok`, `degraded` or `unknown`, for the last cleanup cycle, for the Plex report and overall. It is pure over payloads the web package already builds. `OperationsViewer.health` hands it the run-report half of the cleanup payload and the report API's payload and, only while extraction is on, opens the database for the number of failed extractions. That is the extraction page's count, read by a query of its own (`ExtractionLedgerReader.failed_count`): the page ranks the whole action history, which grows with every cycle, and a check that runs every minute must not. A verdict holds states, times and counts, never a path or a recorded message. The `healthcheck` subcommand prints it as one line without HTTP, so it answers in `service`-only and `web`-only containers alike.
+
 ## Plex duplicate reporting
 
 A separate, **read-only** capability that reports reclaimable disk space from duplicate media. It never deletes. Run it with `unraid-cache-cleaner plex-duplicates`.

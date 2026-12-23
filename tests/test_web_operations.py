@@ -28,7 +28,12 @@ from unraid_cache_cleaner.state import (  # noqa: E402
     ExtractionLedgerReader,
     StateStore,
 )
-from unraid_cache_cleaner.web import DuplicateReportServer, DuplicateReportViewer, OperationsViewer  # noqa: E402
+from unraid_cache_cleaner.web import (  # noqa: E402
+    DuplicateReportServer,
+    DuplicateReportViewer,
+    OperationsViewer,
+    file_report_provider,
+)
 from unraid_cache_cleaner.web.operations import RunReportReader  # noqa: E402
 
 import test_extractor as tx  # noqa: E402
@@ -285,7 +290,7 @@ class CleanupTests(_Tmp):
             with self.subTest(report=bad[:40]):
                 (self.dir / "last-run.json").write_text(bad)
                 # The production wiring, so a decode failure reads as malformed too.
-                with _serve(server._default_operations(config)) as base:
+                with _serve(server.default_operations(config)) as base:
                     raw = _fetch(base + "/api/cleanup")[2]
                     api = json.loads(raw, parse_constant=lambda name: self.fail(f"non-standard JSON {name}"))
                     html = _fetch(base + "/cleanup")[2].decode("utf-8")
@@ -307,7 +312,7 @@ class CleanupTests(_Tmp):
             min_file_age_seconds=MIN_AGE, extract_enabled=False, extract_protect_seconds=PROTECT,
         )
         with mock.patch.object(operations, "is_run_report", wraps=operations.is_run_report) as spy:
-            ops = server._default_operations(config)
+            ops = server.default_operations(config)
             start = threading.Barrier(8)
             results = []
 
@@ -680,6 +685,15 @@ class AtomicReportWriterTests(_Tmp):
             writer.join(0.3)
             self.assertTrue(writer.is_alive(), "the waiting writer must stay blocked: no reader was opened")
             self.assertEqual(fifo.read_text(), '{"n": 1}')  # its intended consumer still gets the data
+
+    def test_the_plex_report_provider_skips_a_fifo_without_blocking_or_reading_it(self) -> None:
+        fifo = self.dir / "plex-duplicates.json"
+        os.mkfifo(fifo)
+        with _fifo_writer(fifo, '{"n": 1}') as writer:
+            self.assertIsNone(file_report_provider(fifo)())
+            writer.join(0.3)
+            self.assertTrue(writer.is_alive(), "the waiting writer must stay blocked: no reader was opened")
+            self.assertEqual(fifo.read_text(), '{"n": 1}')
 
     def test_a_malformed_target_with_a_bad_host_still_gets_the_host_refusal(self) -> None:
         import socket

@@ -14,6 +14,7 @@ from . import logbuffer
 from .arr import ArrClientError, RadarrClient, SonarrClient
 from .config import Config
 from .extractor import Extractor, ExtractorError, summarize
+from .health import DEGRADED, describe
 from .models import DuplicateReport
 from .planner import collapse_roots
 from .plex import PlexClient, PlexClientError
@@ -50,6 +51,11 @@ def build_parser() -> argparse.ArgumentParser:
         "web",
         help="Serve the read-only Plex duplicate report as a web page + JSON API "
         "(reads the existing report; never scans or deletes).",
+    )
+    subparsers.add_parser(
+        "healthcheck",
+        help="Print one line on whether the cleaner is working, judged from the files it "
+        "wrote (no HTTP), and exit 1 when it is unhealthy.",
     )
 
     plex = subparsers.add_parser(
@@ -388,6 +394,16 @@ def run_extract(config: Config) -> int:
     return 0
 
 
+def run_healthcheck(config: Config) -> int:
+    """Print the health verdict (#119) as one line. ``unknown`` exits 0: a fresh install must
+    not be marked unhealthy before its first cycle has finished."""
+
+    viewer = web.DuplicateReportViewer(web.file_report_provider(config.plex_duplicate_report_path))
+    verdict = web.default_operations(config).health(viewer.report_api())
+    print(describe(verdict))
+    return 1 if verdict["status"] == DEGRADED else 0
+
+
 def _build_radarr(config: Config) -> Optional[RadarrClient]:
     """Construct a Radarr client only when both its URL and API key are set."""
 
@@ -489,7 +505,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     config = Config.from_env()
     serves_web = command == "web" or (command == "service" and config.web_enabled)
     configure_logging(
-        config.log_level,
+        # The health check prints one line, so a source's own log line about a file must not join it.
+        "CRITICAL" if command == "healthcheck" else config.log_level,
         config.web_log_buffer_lines if serves_web else 0,
         (
             config.qbittorrent_password,
@@ -509,6 +526,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             return run_extract(config)
         if command == "web":
             return run_web(config)
+        if command == "healthcheck":
+            return run_healthcheck(config)
         return run_cleaner(config, command)
     except (QbittorrentClientError, PlexClientError, ArrClientError) as exc:
         logger.error(str(exc))

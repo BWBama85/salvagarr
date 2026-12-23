@@ -164,6 +164,7 @@ The image entrypoint is `unraid-cache-cleaner`, and its default command is `serv
 | `extract` | Run only the RAR extraction pass | `EXTRACT_ENABLED=true` and an explicit `WATCH_PATHS` |
 | `plex-duplicates` | Generate the read-only Plex JSON/table report | `PLEX_URL` and `PLEX_TOKEN` |
 | `web` | Serve the existing Plex report; actions are still controlled separately | Existing report for useful content; `WEB_ENABLE_ACTIONS` controls mutations |
+| `healthcheck` | Print one line on [whether the cleaner is working](#health-check), and exit | None: it reads what the other commands wrote, contacts no service, and needs no web listener |
 
 Run `unraid-cache-cleaner --help` or `unraid-cache-cleaner <command> --help` for the built-in CLI reference. In a running container:
 
@@ -173,6 +174,26 @@ docker exec unraid-cache-cleaner unraid-cache-cleaner plex-duplicates --json-onl
 ```
 
 `plex-duplicates` also accepts `--limit N` to limit the groups printed per section (see [Generate a report](#generate-a-report)) and repeatable `--section ID` overrides. Omitting a command runs `service`.
+
+### Health check
+
+`healthcheck` judges what the other commands left on disk: the last-run report (`REPORT_PATH`), the Plex report (`PLEX_DUPLICATE_REPORT_PATH`) and, with `EXTRACT_ENABLED=true`, the failed extractions in the state database. It prints one line that gives the reason:
+
+```bash
+docker exec unraid-cache-cleaner unraid-cache-cleaner healthcheck
+```
+
+| State | The line starts with | Exit status | When |
+| --- | --- | --- | --- |
+| `ok` | `healthy:` | `0` | At least one of the two reports is there, and neither has a fault listed under `degraded` |
+| `unknown` | `unknown:` | `0` | Neither a cleanup cycle nor a Plex report has been recorded yet, as on a fresh install |
+| `degraded` | `unhealthy:` | `1` | The last cleanup cycle finished more than three `POLL_INTERVAL_SECONDS` ago, or more than a minute in the future (`clock-skew`); the last-run report lists errors, cannot be read, or is not one the service writes; or the Plex report lists errors |
+
+- It judges files, not processes. A cleaner whose first cycle has never succeeded has written no report, so nothing tells it from a fresh install: after installing, read the log. A cycle that fails later keeps the previous report, which turns stale.
+- `healthy:` rests on the reports that are there. With a last-run report, it means that the last cycle finished in time and recorded no error, not that every action worked: a delete or a torrent removal that failed is a row of that report and not one of its errors (see [Verify a healthy cleanup cycle](#verify-a-healthy-cleanup-cycle)). With a Plex report alone it says nothing about cleanup, and the line then reads `no cleanup cycle recorded yet`.
+- A last-run report counts until the next cycle replaces it. So a cycle that runs for longer than twice `POLL_INTERVAL_SECONDS` (a large extraction, say) reads as unhealthy until it has finished, and so can the first cycle after the cleaner was stopped for a while. Where no cleaner runs any more, beside a `web` viewer for example, the old report keeps the check unhealthy: move `last-run.json` out of `/config`.
+- `POLL_INTERVAL_SECONDS` is read from the process that runs the check. Give a standalone `web` viewer the cleaner's value: with a shared `/config` it reports that cleaner's last cycle. If you run `scan` on a schedule of your own instead of `service`, set it to the time between two scans.
+- A Plex report older than seven days and failed extractions are no faults, and a line that reports no fault mentions them. The failed extractions are those the Extraction page counts, so one from the one-shot `extract` command is not among them. A Plex report that is unreadable or not JSON counts as none.
 
 <a id="operating-model"></a>
 
@@ -219,7 +240,7 @@ Configuration is environment-variable-only. The table lists the Python runtime d
 | `QBITTORRENT_TIMEOUT_SECONDS` | `15` | HTTP timeout |
 | `QBITTORRENT_VERIFY_TLS` | `true` | Verify TLS certificates |
 | `WATCH_PATHS` | empty | Comma-separated mounted roots to scan |
-| `POLL_INTERVAL_SECONDS` | `300` | Delay between scans in service mode |
+| `POLL_INTERVAL_SECONDS` | `300` | Delay between scans in service mode. The [health check](#health-check) calls the last cycle stale after three of these |
 | `ORPHAN_GRACE_SECONDS` | `21600` | How long a file must stay untracked before deletion |
 | `MIN_FILE_AGE_SECONDS` | `1800` | Minimum file age before it can be deleted |
 | `DRY_RUN` | `true` | Report only, no deletes |
@@ -981,6 +1002,7 @@ Handled CLI outcomes are generally:
 | Exit status | Meaning |
 | --- | --- |
 | `0` | Success, clean shutdown, intentionally skipped concurrent Plex generation, or disabled standalone extraction |
+| `1` | `healthcheck` found the cleaner [unhealthy](#health-check) |
 | `2` | qBittorrent/Plex/`*arr` client error (also used by `argparse` for invalid CLI syntax) |
 | `3` | Runtime failure such as no usable watch root or failure to start standalone web |
 

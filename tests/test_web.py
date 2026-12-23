@@ -894,6 +894,7 @@ class RenderPureFunctionTests(unittest.TestCase):
             min_file_age_seconds = 1800
             extract_enabled = False
             extract_protect_seconds = 86400
+            poll_interval_seconds = 300
             web_allowed_origins = ()
             web_allowed_hosts = ()
             web_action_history_auth = False

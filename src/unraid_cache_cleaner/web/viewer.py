@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from stat import S_ISREG
 from types import SimpleNamespace
 from typing import Callable, List, Optional
 
@@ -46,6 +47,8 @@ def file_report_provider(path: Path) -> ReportProvider:
             stat = path.stat()
             key = (stat.st_mtime_ns, stat.st_size)
         except (FileNotFoundError, IsADirectoryError, PermissionError, OSError):
+            return None
+        if not S_ISREG(stat.st_mode):  # opening a FIFO would block until somebody writes to it
             return None
         # The (key, value) pair is stored and read as ONE tuple assignment, so a
         # reader that races the writer (the viewer and the action layer share this
