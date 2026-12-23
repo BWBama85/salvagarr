@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import errno
 import math
+import os
 import re
+from collections import deque
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
@@ -174,27 +176,42 @@ def judge(
     return RetentionVerdict(NOT_YET, longest.name, seeding_time, ratio)
 
 
+#: How many symbolic links Linux follows on one path before it takes them for a loop.
+_MAX_LINKS = 40
+
+
 class UnlocatedData(Exception):
     """It cannot be told where one torrent's data is. Any other could then share it, so none may be removed."""
 
 
-def _follow_links(path: Path) -> Path:
-    """``path`` with its symbolic links resolved, as far as it exists here.
+def _way_to(path: Path) -> list[Path]:
+    """Every folder and link that the absolute ``path`` leads through, and last of all where it ends.
 
-    Raises when a part that does exist cannot be followed (no permission, a loop).
+    Raises ``OSError`` when a part that is there cannot be followed (no permission, a loop of links).
     """
 
-    try:
-        return path.resolve(strict=True)
-    except OSError as exc:
-        # Nothing can be there: not downloaded yet, or on a mount that only qBittorrent has.
-        if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG):
-            raise
-        return path.resolve()
+    way, links = [Path("/")], 0
+    ahead = deque(path.parts[1:])
+    while ahead:
+        name = ahead.popleft()
+        way.append(way[-1].parent if name == ".." else way[-1] / name)
+        try:
+            target = way[-1].readlink()
+        except OSError as exc:
+            # No link, or nothing can be there: not downloaded yet, or on a mount that only qBittorrent has.
+            if exc.errno not in (errno.EINVAL, errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG):
+                raise
+            continue
+        links += 1
+        if links > _MAX_LINKS:
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
+        way.append(Path("/") if target.is_absolute() else way[-1].parent)
+        ahead.extendleft(reversed(target.parts[1:] if target.is_absolute() else target.parts))
+    return way
 
 
-def _locate(torrent: TorrentRecord) -> tuple[Path, set[Path]]:
-    """Where the torrent's data is, and every folder that leads there, all with symbolic links resolved.
+def _locate(torrent: TorrentRecord) -> list[Path]:
+    """The way to the torrent's data, which is where it ends.
 
     Raises :class:`UnlocatedData` when that cannot be told.
     """
@@ -209,30 +226,29 @@ def _locate(torrent: TorrentRecord) -> tuple[Path, set[Path]]:
     if not (torrent.content_path_reported or no_metadata) or not torrent.content_path.is_absolute():
         raise UnlocatedData(f"qBittorrent reports no usable content path for {torrent.name}")
     try:
-        data = _follow_links(torrent.content_path)
-        return data, {*data.parents, *(_follow_links(folder) for folder in torrent.content_path.parents)}
-    except (OSError, RuntimeError) as exc:  # up to Python 3.12, a loop of links is a RuntimeError
+        return _way_to(torrent.content_path)
+    except OSError as exc:
         raise UnlocatedData(f"the content path of {torrent.name} cannot be followed: {exc}") from exc
 
 
 def data_sharers(torrents: Sequence[TorrentRecord]) -> list[Optional[TorrentRecord]]:
-    """For each torrent, another one whose content path equals, contains or sits inside its own.
+    """For each torrent, another one whose content path equals or leads through its own, or the reverse.
 
     qBittorrent deletes a removed torrent's files even while another torrent still seeds them, as when
     one download is cross-seeded to a second tracker. Links *inside* a torrent's folder are not followed.
     Raises :class:`UnlocatedData` when the data of any of them cannot be located.
     """
 
-    located = [_locate(torrent) for torrent in torrents]
+    ways = [_locate(torrent) for torrent in torrents]
     at: dict[Path, list[TorrentRecord]] = {}
-    below: dict[Path, list[TorrentRecord]] = {}
-    for torrent, (data, folders) in zip(torrents, located):
-        at.setdefault(data, []).append(torrent)
-        for folder in folders:
-            below.setdefault(folder, []).append(torrent)
+    through: dict[Path, list[TorrentRecord]] = {}
+    for torrent, way in zip(torrents, ways):
+        at.setdefault(way[-1], []).append(torrent)
+        for place in way:
+            through.setdefault(place, []).append(torrent)
 
-    def sharer(torrent: TorrentRecord, data: Path, folders: set[Path]) -> Optional[TorrentRecord]:
-        near = chain(at[data], below.get(data, ()), *(at.get(folder, ()) for folder in folders))
+    def sharer(torrent: TorrentRecord, way: list[Path]) -> Optional[TorrentRecord]:
+        near = chain(through[way[-1]], *(at.get(place, ()) for place in way))
         return next((other for other in near if other is not torrent), None)
 
-    return [sharer(torrent, *place) for torrent, place in zip(torrents, located)]
+    return [sharer(torrent, way) for torrent, way in zip(torrents, ways)]

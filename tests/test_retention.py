@@ -226,11 +226,21 @@ class DataSharerTests(unittest.TestCase):
             os.symlink(real / "sub", folder / "link")
             os.symlink(Path(tempdir, "elsewhere"), folder / "gone")
             os.symlink(folder, alias)
+            (folder / "sub").mkdir()
+            os.symlink(folder / "sub", Path(tempdir, "alias to sub"))
+            os.symlink("../../real/sub", folder / "sub" / "link")
+            os.symlink(folder / "link", Path(tempdir, "alias to link"))
+            os.symlink(".", folder / "here")
+            os.symlink("/", folder / "root")
             (folder / "file.mkv").touch()
             for one, other in (
                 (folder / "a.mkv", alias / "a.mkv"),
                 (folder, folder / "link" / "a.mkv"),
                 (folder, alias / "link" / "a.mkv"),  # through the folder, which neither end of the path shows
+                (folder, Path(tempdir, "alias to sub", "link", "a.mkv")),
+                (folder, Path(tempdir, "alias to link", "a.mkv")),
+                (folder / "here", alias),
+                (folder / "root", Path("/data")),
                 (real / "sub", folder / "link" / "a.mkv"),
                 (real, folder / "link" / "a.mkv"),
                 (Path(tempdir, "elsewhere"), folder / "gone"),  # a link to what is not there (yet)
