@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import calendar
 import contextlib
 import io
 import json
+import logging
 import os
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -16,8 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from unraid_cache_cleaner import cli
 from unraid_cache_cleaner.arr import ArrClientError
-from unraid_cache_cleaner.models import PlexSection
+from unraid_cache_cleaner.models import ActionRecord, PlexSection
 from unraid_cache_cleaner.plex import PlexClientError
+from unraid_cache_cleaner.state import StateStore
 from unraid_cache_cleaner.web_actions import StagingSweepReport
 
 GiB = 1024 ** 3
@@ -261,6 +266,100 @@ class ExtractCliTests(unittest.TestCase):
 
             self.assertEqual(code, 3)
             extractor.assert_not_called()
+
+
+class HealthcheckCliTests(unittest.TestCase):
+    """#165: one line and an exit status, from the files alone."""
+
+    SRC = str(Path(__file__).resolve().parents[1] / "src")
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        # The command sets the root logger to CRITICAL, which must not outlive the test.
+        root = logging.getLogger()
+        handlers, level = list(root.handlers), root.level
+        self.addCleanup(lambda: (root.handlers.__setitem__(slice(None), handlers), root.setLevel(level)))
+
+    def _ran(self, finished_at: float, **changes) -> str:
+        report = {
+            "started_at": finished_at - 5, "finished_at": finished_at, "dry_run": True, "watch_roots": ["/data"],
+            "torrent_count": 1, "protected_dir_count": 0, "tracked_file_count": 1, "scanned_file_count": 1,
+            "orphan_candidate_count": 0, "eligible_count": 0, "actions": [], "warnings": [], "errors": [],
+        }
+        text = json.dumps(dict(report, **changes))
+        (self.dir / "last-run.json").write_text(text)
+        return text
+
+    def _check(self, **env):
+        """``(exit status, printed text)`` of the subcommand, run in this process."""
+
+        out = io.StringIO()
+        with _env(self.dir), mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), \
+                mock.patch.object(cli, "QbittorrentClient") as qbt, mock.patch.object(cli, "PlexClient") as plex, \
+                mock.patch.object(cli, "StateStore") as store:
+            code = cli.main(["healthcheck"])
+        for service in (qbt, plex, store):
+            service.assert_not_called()
+        return code, out.getvalue()
+
+    def test_a_fresh_install_is_unknown_and_exits_0(self) -> None:
+        self.assertEqual(self._check(), (0, "unknown: no cleanup cycle recorded yet\n"))
+        self.assertEqual(list(self.dir.iterdir()), [], "a health check must not create the state database")
+
+    def test_a_recent_cycle_is_healthy_and_exits_0(self) -> None:
+        self._ran(time.time() - 5)
+        code, text = self._check()
+        self.assertEqual(code, 0)
+        self.assertTrue(text.startswith("healthy: last cleanup cycle finished "), text)
+
+    def test_the_configured_poll_interval_decides_what_is_stale(self) -> None:
+        self._ran(calendar.timegm((2026, 7, 30, 2, 11, 4)))
+        line = (
+            "unhealthy: last cleanup cycle finished 2026-07-30T02:11:04Z, "
+            "older than 3x POLL_INTERVAL_SECONDS\n"
+        )
+        self.assertEqual(self._check(), (1, line))
+        self.assertEqual(self._check(POLL_INTERVAL_SECONDS=str(10**10))[0], 0)
+
+    def test_every_fault_exits_1(self) -> None:
+        whole = self._ran(time.time())
+        self._ran(time.time(), errors=["boom"])
+        self.assertEqual(self._check()[0], 1)
+        self._ran(time.time() + 3600)
+        code, text = self._check()
+        self.assertEqual((code, "clock-skew" in text), (1, True))
+        for bad in (whole[:-20], "not json", "{}"):
+            (self.dir / "last-run.json").write_text(bad)
+            self.assertEqual(self._check()[0], 1, bad[-20:])
+
+    def test_it_reads_the_plex_report_and_the_failed_extractions(self) -> None:
+        plex = self.dir / "plex-duplicates.json"
+        plex.write_text(json.dumps({"generated_at": time.time(), "errors": ["x"]}))
+        self.assertEqual(self._check(), (1, "unhealthy: the Plex duplicate report holds 1 error(s)\n"))
+        plex.write_text(json.dumps({"generated_at": time.time(), "errors": []}))
+        store = StateStore(self.dir / "state.sqlite3")
+        self.addCleanup(store._connection.close)
+        store.record_actions([ActionRecord(Path("/d/a.rar"), "extract", "failed", 0, "x")], time.time())
+        code, text = self._check(EXTRACT_ENABLED="true")
+        self.assertEqual((code, text.split("; ")[0]), (0, "healthy: no cleanup cycle recorded yet"))
+        self.assertTrue(text.endswith("; 1 failed extraction(s)\n"), text)
+
+    def test_the_process_prints_one_line_whatever_it_finds(self) -> None:
+        # The report provider logs a bad Plex report; that log line must not join the verdict's.
+        (self.dir / "plex-duplicates.json").write_text("{torn")
+        for name, body, code in (("nothing", None, 0), ("truncated", "{torn", 1), ("not a report", "{}", 1)):
+            with self.subTest(last_run=name):
+                if body is not None:
+                    (self.dir / "last-run.json").write_text(body)
+                with _env(self.dir), mock.patch.dict(os.environ, {"PYTHONPATH": self.SRC, "LOG_LEVEL": "DEBUG"}):
+                    done = subprocess.run(
+                        [sys.executable, "-m", "unraid_cache_cleaner", "healthcheck"],
+                        capture_output=True, text=True, timeout=60,
+                    )
+                self.assertEqual((done.returncode, done.stderr), (code, ""))
+                self.assertEqual(len(done.stdout.splitlines()), 1, done.stdout)
 
 
 class SafePrintTests(unittest.TestCase):

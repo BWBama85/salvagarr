@@ -285,7 +285,7 @@ class CleanupTests(_Tmp):
             with self.subTest(report=bad[:40]):
                 (self.dir / "last-run.json").write_text(bad)
                 # The production wiring, so a decode failure reads as malformed too.
-                with _serve(server._default_operations(config)) as base:
+                with _serve(server.default_operations(config)) as base:
                     raw = _fetch(base + "/api/cleanup")[2]
                     api = json.loads(raw, parse_constant=lambda name: self.fail(f"non-standard JSON {name}"))
                     html = _fetch(base + "/cleanup")[2].decode("utf-8")
@@ -307,7 +307,7 @@ class CleanupTests(_Tmp):
             min_file_age_seconds=MIN_AGE, extract_enabled=False, extract_protect_seconds=PROTECT,
         )
         with mock.patch.object(operations, "is_run_report", wraps=operations.is_run_report) as spy:
-            ops = server._default_operations(config)
+            ops = server.default_operations(config)
             start = threading.Barrier(8)
             results = []
 

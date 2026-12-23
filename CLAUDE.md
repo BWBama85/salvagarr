@@ -23,6 +23,7 @@ Single package: `src/unraid_cache_cleaner/`.
 | `retention.py` | Opt-in seeding retention: rule parser, the pure per-torrent verdict, the pass that removes torrents |
 | `service.py` | Orchestration: scan cycle, deletion, retention pass, JSON report, logging |
 | `state.py` | SQLite candidate/action persistence + the `mode=ro` readers the web pages use |
+| `health.py` | The pure health verdict over the web payloads, and its one line for the `healthcheck` subcommand |
 | `fileio.py` | `atomic_write_text`: the temp-file + `os.replace` publish both report writers use |
 | `logbuffer.py` | The in-memory log ring buffer behind the web `/logs` page |
 | `web/` | Web GUI package: `server.py` (route table, gates, CSP), `security.py`, `viewer.py`, `layout.py` (shell + nav + tokens), `components.py`, `operations.py` (cleanup/extraction/logs payloads), `pages/` (one module per page) |

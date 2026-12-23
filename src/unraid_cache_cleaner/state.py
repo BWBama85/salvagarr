@@ -86,6 +86,23 @@ _HASH_CACHE_MAX_ROWS = 500_000
 _WEB_ROW_MAX = 1000
 
 
+#: How many archives the extraction page shows as failed: those the ledger does not hold whose
+#: latest outcome, a dry run's ``would_extract`` aside, is a failure. The page ranks the whole
+#: history to say so; this reads the failed rows (``ix_actions_failed_extract``) and the history of
+#: their paths. The statuses are literals because a bound parameter would not match that index.
+_FAILED_ARCHIVES = f"""
+    SELECT COUNT(*) FROM (
+        SELECT DISTINCT path FROM actions WHERE action = 'extract' AND status = '{FAILED}'
+    ) AS failed
+    WHERE NOT EXISTS (SELECT 1 FROM extractions WHERE archive_path = failed.path)
+    AND '{FAILED}' = (
+        SELECT status FROM actions
+        WHERE path = failed.path AND action = 'extract' AND status != '{WOULD_EXTRACT}'
+        ORDER BY occurred_at DESC, id DESC LIMIT 1
+    )
+"""
+
+
 class _ReadOnlyStore:
     """A long-lived, read-only connection to the state DB for web request threads.
 
@@ -261,6 +278,12 @@ class ExtractionLedgerReader(_ReadOnlyStore):
             and conn.execute("SELECT EXISTS(SELECT 1 FROM extraction_outputs)").fetchone()[0]
         )
         return bool(found)
+
+    def failed_count(self) -> Optional[int]:
+        """The extraction page's failed count, for the health check that asks for it every
+        minute: read without ranking the whole history. ``None`` when unreadable."""
+
+        return self._read(lambda conn: conn.execute(_FAILED_ARCHIVES).fetchone()[0])
 
     @staticmethod
     def _query(conn: sqlite3.Connection) -> dict:
@@ -565,6 +588,13 @@ class StateStore:
             # actions table; additive, so an existing store gains it on the next open.
             self._connection.execute(
                 "CREATE INDEX IF NOT EXISTS ix_actions_path ON actions(path)"
+            )
+            # Partial index for the health check's failed count (#119), so that it does not
+            # read a history that grows by a row per archive and cycle. It holds only the
+            # failed extractions; additive, so an existing store gains it on the next open.
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS ix_actions_failed_extract ON actions(path) "
+                f"WHERE action = 'extract' AND status = '{FAILED}'"
             )
             # One row per archive that has been claimed/extracted. Replaces the
             # bash tool's flat processed_files.log: `status='claimed'` is an

@@ -1185,7 +1185,7 @@ def _default_action_history(config: Config) -> ActionHistoryProvider:
     return WebActionHistoryReader(config.state_db_path, limit=_ACTION_HISTORY_LIMIT)
 
 
-def _default_operations(config: Config) -> OperationsViewer:
+def default_operations(config: Config) -> OperationsViewer:
     """The cleanup/extraction/logs sources for ``config``: the cleaner's run report, the
     state DB opened read-only (never created), and the process's log buffer, if any."""
 
@@ -1195,11 +1195,13 @@ def _default_operations(config: Config) -> OperationsViewer:
         cleanup_state=CleanupStateReader(config.state_db_path, limit=_ACTION_HISTORY_LIMIT),
         extraction_ledger=ledger,
         extraction_has_rows=ledger.has_ledger_rows,
+        failed_extractions=ledger.failed_count,
         log_buffer=logbuffer.active_buffer(),
         orphan_grace_seconds=config.orphan_grace_seconds,
         min_file_age_seconds=config.min_file_age_seconds,
         extract_enabled=config.extract_enabled,
         extract_protect_seconds=config.extract_protect_seconds,
+        poll_interval_seconds=config.poll_interval_seconds,
     )
 
 
@@ -1230,7 +1232,7 @@ def build_server(
     if action_history is None:
         action_history = _default_action_history(config)
     if operations is None:
-        operations = _default_operations(config)
+        operations = default_operations(config)
     actions_enabled = reclaim_service is not None and reclaim_service.enabled
     rescan_enabled = rescan_service is not None
     viewer = DuplicateReportViewer(
