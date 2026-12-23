@@ -16,8 +16,10 @@ from .planner import (
     build_protection_plan,
     collapse_roots,
     find_orphan_candidates,
+    is_directory,
     is_within_any,
     normalize_path,
+    stat_or_none,
     with_protected_files,
 )
 from .qbittorrent import QbittorrentClient
@@ -63,7 +65,7 @@ class CleanerService:
         existing = []
         for root in roots:
             normalized = normalize_path(root)
-            if normalized.exists() and normalized.is_dir():
+            if is_directory(normalized):
                 existing.append(normalized)
                 continue
             LOGGER.warning("Skipping watch root that is not mounted inside the container: %s", normalized)
@@ -259,7 +261,7 @@ class CleanerService:
 
     def _delete_candidate(self, candidate: CandidateRecord) -> ActionRecord:
         path = candidate.path
-        if not path.exists():
+        if stat_or_none(path) is None:
             return ActionRecord(
                 path=path,
                 action="delete",

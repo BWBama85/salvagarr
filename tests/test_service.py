@@ -11,6 +11,7 @@ import time
 import unittest
 from pathlib import Path
 from typing import Optional
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # for a run by module name
@@ -18,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # for a run by module 
 from _failing_lookup import failing_lookup
 from unraid_cache_cleaner.config import Config
 from unraid_cache_cleaner.extractor import Extractor
-from unraid_cache_cleaner.models import TorrentRecord
+from unraid_cache_cleaner.models import ActionRecord, CandidateRecord, TorrentRecord
 from unraid_cache_cleaner.planner import normalize_path
 from unraid_cache_cleaner.qbittorrent import QbittorrentClientError
 from unraid_cache_cleaner.retention import RetentionRule
@@ -486,6 +487,56 @@ class ServiceTests(unittest.TestCase):
             self.assertTrue(seeding.exists())
             self.assertTrue(orphan.exists())
             self.assertFalse(config.report_path.exists())
+
+    def test_a_watch_root_that_cannot_be_looked_up_stops_the_cycle_and_keeps_every_timer(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            good, failing, config_root = (Path(tempdir) / name for name in ("good", "failing", "config"))
+            for folder in (good, failing, config_root):
+                folder.mkdir()
+            orphans = (good / "a.mkv", failing / "b.mkv")
+            for orphan in orphans:
+                orphan.write_text("orphan")
+            config = _config(good, config_root, watch_paths=(good, failing), orphan_grace_seconds=3600)
+            now = [time.time()]
+            service = CleanerService(
+                config, FakeClient([], good), StateStore(config.state_db_path), clock=lambda: now[0]
+            )
+            service.run_once()
+            now[0] += 3600  # from here on both files are eligible
+
+            with failing_lookup(failing), self.assertRaises(OSError) as raised:
+                service.run_once()
+
+            self.assertEqual(raised.exception.errno, errno.EIO)
+            self.assertEqual([orphan.exists() for orphan in orphans], [True, True])
+            service.run_once()
+            self.assertEqual([orphan.exists() for orphan in orphans], [False, False])
+
+    def test_an_eligible_file_that_cannot_be_looked_up_is_not_recorded_as_gone(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            watch_root, config_root = Path(tempdir) / "data", Path(tempdir) / "config"
+            watch_root.mkdir()
+            config_root.mkdir()
+            orphan = watch_root / "orphan.mkv"
+            orphan.write_text("orphan")
+            config = _config(watch_root, config_root)
+            store = StateStore(config.state_db_path)
+            service = CleanerService(config, FakeClient([], watch_root), store)
+            delete = service._delete_candidate
+
+            # The scan still finds the file. The mount fails when its turn to be deleted comes.
+            def delete_while_the_mount_fails(candidate: CandidateRecord) -> ActionRecord:
+                with failing_lookup(candidate.path):
+                    return delete(candidate)
+
+            with mock.patch.object(service, "_delete_candidate", delete_while_the_mount_fails):
+                with self.assertRaises(OSError) as raised:
+                    service.run_once()
+
+            self.assertEqual(raised.exception.errno, errno.EIO)
+            self.assertTrue(orphan.exists())
+            tracked = store.get_eligible_candidates(time.time(), orphan_grace_seconds=0, min_file_age_seconds=0)
+            self.assertEqual([candidate.path for candidate in tracked], [orphan])
 
     def test_excluded_globs_keep_non_torrent_files(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:

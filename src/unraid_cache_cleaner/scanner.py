@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import stat
 from pathlib import Path
 from typing import Optional
 
 from .models import FileRecord
-from .planner import collapse_roots, is_within_any, normalize_path
+from .planner import collapse_roots, is_directory, is_within_any, normalize_path
 
 
 def _matches_glob(path: Path, patterns: tuple[str, ...]) -> bool:
@@ -35,7 +36,7 @@ def scan_filesystem(
 
     A watch root that is missing, not a directory, or cannot be listed is skipped;
     when ``skipped_roots`` is given, each such root is appended to it at the moment
-    it is skipped.
+    it is skipped. A watch root that cannot be looked up raises ``OSError``.
     """
 
     results: list[FileRecord] = []
@@ -43,7 +44,7 @@ def scan_filesystem(
     normalized_protected_dirs = tuple(normalize_path(path) for path in protected_dirs)
 
     for root in normalized_roots:
-        if not root.exists() or not root.is_dir():
+        if not is_directory(root):
             if skipped_roots is not None:
                 skipped_roots.append(root)
             continue
@@ -64,7 +65,7 @@ def scan_filesystem(
             for directory in dirs:
                 candidate = normalize_path(current_path / directory)
                 try:
-                    is_symlink = candidate.is_symlink()
+                    is_symlink = stat.S_ISLNK(os.lstat(candidate).st_mode)
                 except OSError:
                     continue
                 if is_symlink:
@@ -77,7 +78,7 @@ def scan_filesystem(
             for filename in files:
                 file_path = normalize_path(current_path / filename)
                 try:
-                    is_symlink = file_path.is_symlink()
+                    is_symlink = stat.S_ISLNK(os.lstat(file_path).st_mode)
                 except OSError:
                     continue
                 if is_symlink:
