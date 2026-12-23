@@ -12,7 +12,7 @@ This project is designed as an Unraid companion container. That keeps it decoupl
 
 ### qBittorrent is the source of truth
 
-The service polls the qBittorrent WebUI API. If a torrent still exists in qBittorrent, orphan cleanup leaves its content alone. Only the opt-in [seeding retention](#opt-in-seeding-retention) removes a torrent that is still there, by asking qBittorrent to.
+The service polls the qBittorrent WebUI API. If a torrent still exists in qBittorrent, orphan cleanup leaves its content alone, on the conditions the README's [Safety Model](../README.md#safety-model) names. Only the opt-in [seeding retention](#opt-in-seeding-retention) removes a torrent that is still there, by asking qBittorrent to.
 
 ### Directory protection beats file matching for active content
 
@@ -321,7 +321,7 @@ The service fails closed:
 - missing watch roots stop the run
 - files are only removed in non-dry-run mode
 - failed deletes are logged and kept in state for later retries
-- seeding retention refuses a torrent it cannot judge, and stops, without failing the cycle, when qBittorrent does not answer or refuses the session, or when a torrent's data cannot be located
+- seeding retention refuses a torrent it cannot judge, and stops, without failing the cycle, when qBittorrent does not answer, when it refuses the session (a `401`, or a `403` that a new login does not cure), or when its list does not tell where a torrent's data is
 
 ## Current Scope
 
@@ -369,24 +369,28 @@ finished, so it is built to refuse:
   list, because one tracker can announce under several unrelated domains and the torrent list's
   `tracker` field changes on failover. A fact that is missing, unreadable or unknown is a refusal with
   its reason. No reason quotes an announce URL, which carries the user's passkey.
-- `RetentionPass` judges every torrent before it removes the first one. Right before a live removal it
-  fetches the torrent list again and judges on it once more what it is about to remove, since the cycle's
-  own list can be an hour old after an extraction. It accepts only qBittorrent's states of a finished
-  torrent at rest. Two facts qBittorrent does not warn about are refused as well: a selected size below
-  the total size, since `progress` is 1 while the tracker still counts the torrent as incomplete, and a
-  content path that overlaps another torrent's, since qBittorrent deletes a removed torrent's files even
-  while another one seeds them. An HTTP error about one torrent refuses that torrent. No answer, a refused
-  session, no usable new list, or a torrent whose data cannot be located (it is being moved, or misses its
-  files) stops the pass.
-- Of qBittorrent's seed time, only what must be seeding of the complete torrent counts. It can hold days
-  when only some of the files were selected. Those lie between adding the torrent and its completion date,
-  so that whole stretch is left out. A recheck can add time the torrent was stopped, so no more counts than
-  the time it was active. A torrent whose times cannot be, such as one that was active for longer than since
-  it was added, is refused: a clock was wrong, or was set forward while qBittorrent ran, which adds the jump
-  to both counts. The list does not show every case: libtorrent keeps an
-  earlier completion date when files are selected while the torrent is not complete as far as it was selected
-  (during a recheck, say) or when a recheck finds files that were not selected, and its versions 1.2.20 and
-  2.0.11 count time in which a torrent ran incomplete between two rechecks.
+- `RetentionPass` judges every torrent before it removes the first one. Right before the first live removal
+  it fetches the torrent list again and judges on it once more all that it is about to remove, since the
+  cycle's own list can be an hour old after an extraction. It accepts only qBittorrent's states of a finished
+  torrent that is seeding, waiting or stopped. Two facts qBittorrent does not warn about are refused as well:
+  a selected size below the total size, since `progress` is 1 while the tracker still counts the torrent as
+  incomplete, and a content path that overlaps another torrent's, since qBittorrent deletes a removed
+  torrent's files even while another one seeds them. An HTTP error on the request for a torrent's trackers
+  refuses that torrent, one on its removal is recorded as `failed`, and the pass goes on (`401` and `403`
+  aside). No answer, a refused session (a `401`, or a `403` that a new login does not cure), no usable new
+  list, or a torrent whose data cannot be located (qBittorrent lists it as `moving`, `checkingResumeData` or
+  `missingFiles`, or reports no path for its data that can be followed) stops the pass. It does not check
+  that the files are there.
+- Not all of qBittorrent's seed time counts. It can hold days when only some of the files were selected.
+  Those lie between adding the torrent and its completion date, so that whole stretch is left out. A recheck
+  can add time the torrent was stopped, so no more counts than the time it was active. A torrent whose times
+  cannot be, such as one that was active for longer than since it was added, is refused, with an hour allowed
+  for two clocks that differ: a clock was wrong, or was set forward while qBittorrent ran, which adds the jump
+  to both counts. The list does not show every case: a jump that leaves the times possible counts, and so does
+  time in which the server slept; libtorrent keeps an earlier completion date when files are selected while
+  the torrent is not complete as far as it was selected (during a recheck, say) or when a recheck finds files
+  that were not selected; and older versions of it, 1.2.20 and 2.0.11 among them, count a recheck itself and
+  time in which a torrent ran incomplete between two rechecks.
 - `CleanerService.run_once` runs the pass after the orphan step, on the torrent list the cycle already
   fetched. It waits for neither an extraction nor an import. The orphan step's actions are recorded
   first, so a retention failure cannot lose them. The pass's own actions (`retention-remove`: `removed`,

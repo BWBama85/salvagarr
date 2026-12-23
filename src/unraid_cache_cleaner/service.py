@@ -156,8 +156,8 @@ class CleanerService:
         self.state_store.record_actions(actions, now)
 
         # The cleanup is on record before retention starts, so nothing that goes wrong there can lose it.
-        # The pass judges the list fetched above, from which the protection plan was built too: the files
-        # of a torrent it removes were not orphans in this cycle.
+        # The pass first judges the list fetched above, from which the protection plan was built too: what the
+        # plan protected for a torrent it removes was no orphan in this cycle.
         retention_actions, retention_errors = self.retention.run(torrents)
         actions.extend(retention_actions)
         errors.extend(retention_errors)

@@ -86,7 +86,7 @@ Patterns without a slash match by basename. Patterns with a slash match the full
 
 > **Finished torrents can be removed too.** With `RETENTION_ENABLED=true`, one rule
 > per tracker in `RETENTION_RULES`, and `DRY_RUN=false`, the service removes a
-> torrent and its data once it has met its tracker's seeding obligation. It is off
+> torrent and its data once it has met that rule by qBittorrent's figures. It is off
 > by default, and a container installed earlier needs the new variables added by
 > hand. Read the README's [Seeding Retention](../README.md#seeding-retention) section
 > first.
