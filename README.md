@@ -938,7 +938,7 @@ The optional `/healthz` route only checks HTTP-listener liveness. It does not va
 | Symptom | Check |
 | --- | --- |
 | `Name or service not known` for qBittorrent | Put both containers on the same user-defined network, or use the Unraid/LAN IP and published WebUI port |
-| The container is shown as `unhealthy` | Run `docker exec unraid-cache-cleaner unraid-cache-cleaner healthcheck`: its line names the reason, and [Health check](#health-check) says what each one means |
+| The container is shown as `unhealthy` | `docker inspect --format '{{json .State.Health}}' unraid-cache-cleaner` shows what the last checks printed, or that they timed out; `docker exec unraid-cache-cleaner unraid-cache-cleaner healthcheck` gives the verdict as it is now. [Health check](#health-check) says what each reason means |
 | No valid watch roots | Confirm the host bind exists and the cleaner's in-container target exactly matches the path qBittorrent reports |
 | Live torrent data appears orphaned | Stop at dry-run; compare both containers' mounts and qBittorrent `content_path` values |
 | Candidates exist but eligible count is zero | Wait for both `ORPHAN_GRACE_SECONDS` and `MIN_FILE_AGE_SECONDS`; the first observation starts the grace clock |

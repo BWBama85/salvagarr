@@ -210,9 +210,10 @@ Five scripts in [`scripts/`](../scripts) help diagnose a cleaner that connects t
 | `why-not-eligible.sh` | For candidates that never become eligible: evaluates the grace-window and file-age predicates separately per candidate from the state database, and compares the stored mtime with the file's live mtime. Stored and configured paths (`STATE_DB_PATH`, `REPORT_PATH`) are shown only with `SHOW_PATHS=1`. |
 | `disk-space-audit.sh` | Accounts for the download pool's space: free space under each watch root of the saved last-run report, the cleaner's effective cleanup settings (no credentials or URLs), the last-run report's counts, and from its state database the orphan candidates it tracks and lifetime counts of deleted orphan files, removed empty directories and dry-run previews (not of torrents removed by seeding retention). Stored and configured paths (`STATE_DB_PATH`, `REPORT_PATH`) are shown only with `SHOW_PATHS=1`. A last-run report larger than 64 MiB is reported as unreadable instead of being read. |
 
-If the Docker page shows the container as **unhealthy**, its health check says why:
+If the Docker page shows the container as **unhealthy**, look at what its last checks printed, or whether they timed out, and then at the verdict as it is now:
 
 ```bash
+docker inspect --format '{{json .State.Health}}' unraid-cache-cleaner
 docker exec unraid-cache-cleaner unraid-cache-cleaner healthcheck
 ```
 

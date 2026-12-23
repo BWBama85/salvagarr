@@ -332,7 +332,7 @@ A failed cycle leaves the process running, so whether cycles succeed is told fro
 
 - `unknown`: no cycle and no Plex report were recorded. It exits 0, so a fresh install is never marked unhealthy by its own first start. A cleaner whose first cycle keeps failing stays here too, because nothing on disk tells the two apart.
 - `ok`: a report is there, and none shows a fault.
-- `degraded`: the last cycle finished more than three poll intervals ago or in the future, recorded errors, or left a report that cannot be used; or the Plex report holds errors. A failed cycle writes no report, so it shows as a stale one.
+- `degraded`: the last cycle finished more than three poll intervals ago or more than a minute in the future, recorded errors, or left a report that cannot be used; or the Plex report holds errors. A failed cycle writes no report, so it shows as a stale one.
 
 ## Current Scope
 
