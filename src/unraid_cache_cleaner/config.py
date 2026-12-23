@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from .retention import RetentionRule, parse_rules
+
 
 DEFAULT_EXCLUDED_GLOBS = (
     ".DS_Store",
@@ -114,6 +116,27 @@ def _parse_glob_list(value: Optional[str]) -> tuple[str, ...]:
         if glob not in merged:
             merged.append(glob)
     return tuple(merged)
+
+
+def _parse_retention_enabled(value: Optional[str]) -> bool:
+    """Parse ``RETENTION_ENABLED``. The error names the variable and never quotes the value, which can
+    be an announce URL pasted into the wrong field."""
+
+    try:
+        return _parse_bool(value, False)
+    except ValueError:
+        raise ValueError("RETENTION_ENABLED must be true or false") from None
+
+
+def _parse_seed_buffer(value: Optional[str], default: int = 14400) -> int:
+    """Parse ``RETENTION_SEED_BUFFER_SECONDS``; a negative buffer would shorten every seed time."""
+
+    text = (value or "").strip()
+    if not text:
+        return default
+    if not (text.isascii() and text.isdigit()):
+        raise ValueError("RETENTION_SEED_BUFFER_SECONDS must be a whole number of seconds, 0 or more")
+    return int(text)
 
 
 @dataclass(frozen=True)
@@ -297,6 +320,14 @@ class Config:
     # Lines of this process's log the web ``/logs`` page keeps in memory (#118); 0
     # disables the buffer and hides the page. Capped at ``logbuffer.MAX_BUFFER_LINES``.
     web_log_buffer_lines: int = 2000
+    # Per-tracker seeding retention (#113): remove a finished torrent *and its data* once it has met
+    # the obligation of the tracker it came from. Off by default, and no rule is built in: which
+    # trackers there are, and what each asks for, is the operator's to say. The buffer is added to
+    # every rule's seed time, never to its ratio. Appended with defaults so existing Config(...)
+    # calls and from_env keep working.
+    retention_enabled: bool = False
+    retention_rules: tuple[RetentionRule, ...] = ()
+    retention_seed_buffer_seconds: int = 14400
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -366,7 +397,12 @@ class Config:
                 os.getenv("HASH_CACHE_PATH", "/config/hash-cache.sqlite3")
             ),
             web_log_buffer_lines=max(0, _parse_int(os.getenv("WEB_LOG_BUFFER_LINES"), 2000)),
+            retention_enabled=_parse_retention_enabled(os.getenv("RETENTION_ENABLED")),
+            retention_rules=parse_rules(os.getenv("RETENTION_RULES")),
+            retention_seed_buffer_seconds=_parse_seed_buffer(os.getenv("RETENTION_SEED_BUFFER_SECONDS")),
         )
+        if config.retention_enabled and not config.retention_rules:
+            raise ValueError("RETENTION_ENABLED is true but RETENTION_RULES holds no rule")
         config.ensure_directories()
         return config
 

@@ -18,6 +18,7 @@ from unraid_cache_cleaner.config import (
     _parse_hash_mode,
     _parse_str_list,
 )
+from unraid_cache_cleaner.retention import RetentionRule
 
 
 class ConfigTests(unittest.TestCase):
@@ -395,6 +396,122 @@ class ConfigTests(unittest.TestCase):
         self.assertFalse(config.web_actions_enabled)
         self.assertTrue(config.web_actions_dry_run)
         self.assertEqual(config.web_media_path_map, ())
+
+
+class RetentionConfigTests(unittest.TestCase):
+    """RETENTION_ENABLED, RETENTION_RULES and RETENTION_SEED_BUFFER_SECONDS (#161)."""
+
+    OPERATOR_RULES = (
+        "Darkpeers|darkpeers.org|6|1.0;"
+        "TorrentLeech|tracker.torrentleech.org,tracker.tleechreload.org|7|1.0;"
+        "iPTorrents|routing.bgp.technology,ssl.empirehost.me,localhost.stackoverflow.tech|14|1.0"
+    )
+
+    def _from_env(self, **env: str) -> Config:
+        with tempfile.TemporaryDirectory() as tempdir:
+            paths = {
+                "STATE_DB_PATH": str(Path(tempdir) / "db.sqlite3"),
+                "REPORT_PATH": str(Path(tempdir) / "last-run.json"),
+                "PLEX_DUPLICATE_REPORT_PATH": str(Path(tempdir) / "dupes.json"),
+            }
+            with mock.patch.dict(os.environ, {**paths, **env}, clear=True):
+                return Config.from_env()
+
+    def assertRefused(self, variable: str, **env: str) -> str:
+        with self.assertRaises(ValueError) as raised:
+            self._from_env(**env)
+        self.assertIn(variable, str(raised.exception))
+        self.assertTrue(raised.exception.__suppress_context__ or raised.exception.__context__ is None)
+        return str(raised.exception)
+
+    def test_off_with_no_rules_by_default(self) -> None:
+        positional = Config(
+            "http://qbt:8080", "u", "p", 15, True, (Path("/data"),), 300, 0, 0,
+            False, True, True, (), Path("/tmp/s.sqlite3"), Path("/tmp/r.json"), "INFO",
+        )
+        blank = self._from_env(RETENTION_RULES="", RETENTION_SEED_BUFFER_SECONDS=" ")
+        for config in (self._from_env(), positional, blank):
+            self.assertFalse(config.retention_enabled)
+            self.assertEqual(config.retention_rules, ())
+            self.assertEqual(config.retention_seed_buffer_seconds, 14400)
+
+    def test_the_operators_rules_parse(self) -> None:
+        config = self._from_env(RETENTION_ENABLED="true", RETENTION_RULES=self.OPERATOR_RULES)
+        self.assertTrue(config.retention_enabled)
+        self.assertEqual(
+            config.retention_rules,
+            (
+                RetentionRule("Darkpeers", frozenset({"darkpeers.org"}), 518400, 1.0),
+                RetentionRule(
+                    "TorrentLeech", frozenset({"tracker.torrentleech.org", "tracker.tleechreload.org"}), 604800, 1.0
+                ),
+                RetentionRule(
+                    "iPTorrents",
+                    frozenset({"routing.bgp.technology", "ssl.empirehost.me", "localhost.stackoverflow.tech"}),
+                    1209600,
+                    1.0,
+                ),
+            ),
+        )
+        self.assertEqual(config.retention_seed_buffer_seconds, 14400)
+
+    def test_spaces_case_and_a_trailing_separator_do_not_matter(self) -> None:
+        config = self._from_env(RETENTION_RULES=" A Tracker | One.Example , two.example | 3 | 2.50 ; ; ")
+        self.assertEqual(
+            config.retention_rules,
+            (RetentionRule("A Tracker", frozenset({"one.example", "two.example"}), 259200, 2.5),),
+        )
+
+    def test_a_rule_in_any_other_form_is_refused_with_its_entry_number(self) -> None:
+        good = "Good|good.example|6|1.0;"
+        for entry in (
+            "Bad", "Bad|bad.example|6", "Bad|bad.example|6|1.0|x", "Bad|bad.example|7|14|1.0",  # not four fields
+            "Bad|bad.example|6|1.0,Two|two.example|7|1.0",  # "," for ";" between two rules
+            "|bad.example|6|1.0", "https://bad.example/announce|bad.example|6|1.0",
+            "Bad||6|1.0", "Bad|,|6|1.0", "Bad|bad.example,|6|1.0",
+            "Bad|https://bad.example/announce|6|1.0", "Bad|bad.example:443|6|1.0", "Bad|bad.example.|6|1.0",
+            "Bad|*.bad.example|6|1.0", "Bad|bad.example two.example|6|1.0", "bad.example|Bad|6|1.0",
+            *(f"Bad|bad.example|{days}|1.0" for days in ("", "x", "6d", "6.5", "-6", "+6", "1_0", "0", "٦", "1 4")),
+            *(f"Bad|bad.example|6|{ratio}" for ratio in (
+                "", "x", "-1.0", "+1.0", "0.0", ".0", "1", "1.", "nan", "inf", "1.0e-3", "1_0.0", "1,0", "١.٠",
+                "9" * 400 + ".0",
+            )),
+            "Bad|bad.example|1.0|6", "Bad|bad.example|1|6",  # days and ratio swapped
+        ):
+            with self.subTest(entry=entry):
+                self.assertRefused("RETENTION_RULES entry 2: ", RETENTION_RULES=good + entry)
+
+    def test_a_host_in_two_rules_is_refused_in_any_case(self) -> None:
+        self.assertRefused(
+            "RETENTION_RULES entry 2: ", RETENTION_RULES="A|a.example,x.example|6|1.0;B|b.example,X.Example|14|1.0"
+        )
+
+    def test_a_refusal_never_quotes_the_value(self) -> None:
+        url = "https://bad.example/0123456789abcdef/announce"
+        for entry in (
+            url, f"Bad|{url}|6|1.0", f"{url}|bad.example|6|1.0", f"Bad|bad.example|{url}|1.0",
+            f"Bad|bad.example|6|{url}",
+        ):
+            with self.subTest(entry=entry):
+                self.assertNotIn("0123456789abcdef", self.assertRefused("RETENTION_RULES", RETENTION_RULES=entry))
+        for variable in ("RETENTION_ENABLED", "RETENTION_SEED_BUFFER_SECONDS"):
+            with self.subTest(variable=variable):
+                self.assertNotIn("0123456789abcdef", self.assertRefused(variable, **{variable: url}))
+
+    def test_enabled_without_a_rule_is_refused(self) -> None:
+        for rules in ({}, {"RETENTION_RULES": ""}, {"RETENTION_RULES": " ; ; "}):
+            with self.subTest(rules=rules):
+                self.assertRefused("RETENTION_RULES", RETENTION_ENABLED="true", **rules)
+
+    def test_a_bad_rule_is_refused_while_retention_is_off(self) -> None:
+        self.assertRefused("RETENTION_RULES", RETENTION_ENABLED="false", RETENTION_RULES="Bad|bad.example|6")
+
+    def test_the_seed_buffer_is_a_whole_number_of_seconds(self) -> None:
+        self.assertEqual(self._from_env(RETENTION_SEED_BUFFER_SECONDS=" 60 ").retention_seed_buffer_seconds, 60)
+        self.assertEqual(self._from_env(RETENTION_SEED_BUFFER_SECONDS="0").retention_seed_buffer_seconds, 0)
+        for value in ("-1", "-14400", "4h", "14400.0", "14_400", "٦"):
+            with self.subTest(value=value):
+                self.assertRefused("RETENTION_SEED_BUFFER_SECONDS", RETENTION_SEED_BUFFER_SECONDS=value)
 
 
 if __name__ == "__main__":

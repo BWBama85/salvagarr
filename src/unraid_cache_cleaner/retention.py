@@ -31,6 +31,12 @@ _PSEUDO_ENTRIES = frozenset({"** [DHT] **", "** [PeX] **", "** [LSD] **"})
 #: other text there is unreadable, so that what a refusal names is a host name and nothing else.
 _ANNOUNCE_URL = re.compile(r"(?ai)[a-z][a-z0-9+.-]*://(?:[^\s\\/?#@]*@)?([a-z0-9._-]+)(?::[0-9]*)?(?=[/?#]|\Z)")
 
+#: The forms a configured rule's fields take, each matching the whole field. ``int`` and ``float``
+#: would also take ``1_0``, ``+6``, ``1e-3``, ``nan`` and the digits of other alphabets.
+_RULE_HOST = re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)+")
+_RULE_DAYS = re.compile(r"[0-9]+")
+_RULE_RATIO = re.compile(r"[0-9]+\.[0-9]+")
+
 
 @dataclass(frozen=True)
 class RetentionRule:
@@ -43,6 +49,47 @@ class RetentionRule:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "hosts", frozenset(host.lower() for host in self.hosts))
+
+
+def parse_rules(value: Optional[str]) -> tuple[RetentionRule, ...]:
+    """Parse ``RETENTION_RULES``: ``name|host,host,...|seed_days|min_ratio`` entries joined by ``;``.
+
+    A typo read as a looser rule would remove a torrent before its obligation is met, so anything but
+    that exact form raises ``ValueError`` with the variable and the entry's number. No message quotes a
+    value: a pasted announce URL carries the user's passkey.
+    """
+
+    rules: list[RetentionRule] = []
+    for number, entry in enumerate((value or "").split(";"), start=1):
+        if not entry.strip():
+            continue
+        try:
+            rule = _parse_rule(entry)
+            if any(rule.hosts & earlier.hosts for earlier in rules):
+                raise ValueError("a host of this rule is already in an earlier one")
+        except ValueError as exc:
+            raise ValueError(f"RETENTION_RULES entry {number}: {exc}") from None
+        rules.append(rule)
+    return tuple(rules)
+
+
+def _parse_rule(entry: str) -> RetentionRule:
+    fields = [field.strip() for field in entry.split("|")]
+    if len(fields) != 4:
+        raise ValueError("expected name|host,host,...|seed_days|min_ratio")
+    name, host_list, days, ratio = fields
+    hosts = [host.strip().lower() for host in host_list.split(",")]
+    if not name or "/" in name:  # every verdict carries the name, so a URL must not pass for one
+        raise ValueError("the rule needs a name, without a slash")
+    if not all(_RULE_HOST.fullmatch(host) for host in hosts):
+        raise ValueError("the hosts must be bare host names joined by commas, such as tracker.example.org")
+    if not _RULE_DAYS.fullmatch(days) or int(days) == 0:
+        raise ValueError("seed_days must be a whole number of days, 1 or more")
+    # The decimal point tells the ratio from the days, so the two cannot be swapped unnoticed. A
+    # ratio of zero would be met by every torrent at once.
+    if not _RULE_RATIO.fullmatch(ratio) or not 0 < float(ratio) < math.inf:
+        raise ValueError("min_ratio must be above 0 and written with a decimal point, such as 1.0")
+    return RetentionRule(name, frozenset(hosts), int(days) * 86400, float(ratio))
 
 
 @dataclass(frozen=True)
