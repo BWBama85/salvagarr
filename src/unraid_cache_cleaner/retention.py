@@ -191,12 +191,13 @@ def _way_to(path: Path) -> list[Path]:
     """
 
     way, links = [Path("/")], 0
-    ahead = deque(path.parts[1:])
+    ahead = deque(str(path).split("/"))
     while ahead:
         name = ahead.popleft()
+        step = os.path.join(way[-1], name)  # "." and "..", too, take the right to enter the folder
         way.append(way[-1].parent if name == ".." else way[-1] / name)
         try:
-            target = way[-1].readlink()
+            target = os.readlink(step)
         except OSError as exc:
             # No link, or nothing can be there: not downloaded yet, or on a mount that only qBittorrent has.
             if exc.errno not in (errno.EINVAL, errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG):
@@ -205,8 +206,8 @@ def _way_to(path: Path) -> list[Path]:
         links += 1
         if links > _MAX_LINKS:
             raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
-        way.append(Path("/") if target.is_absolute() else way[-1].parent)
-        ahead.extendleft(reversed(target.parts[1:] if target.is_absolute() else target.parts))
+        way.append(Path("/") if target.startswith("/") else way[-1].parent)
+        ahead.extendleft(reversed(target.split("/")))
     return way
 
 

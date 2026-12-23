@@ -295,9 +295,13 @@ class DataSharerTests(unittest.TestCase):
             private = Path(tempdir, "private")
             private.mkdir()
             os.symlink("/data", private / "link")
+            os.symlink("private/../show", Path(tempdir, "in and out"))
+            os.symlink("private/.", Path(tempdir, "into"))
             private.chmod(0)
             try:
-                self._assert_unlocated("Permission denied", content_path=private / "link" / "done")
+                for path in (private / "link" / "done", Path(tempdir, "in and out", "done"), Path(tempdir, "into")):
+                    with self.subTest(path=path):
+                        self._assert_unlocated("Permission denied", content_path=path)
             finally:
                 private.chmod(0o700)
 
