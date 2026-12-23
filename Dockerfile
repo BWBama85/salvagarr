@@ -35,5 +35,11 @@ VOLUME ["/config", "/data"]
 # that mount is operator-configured, so no fixed media VOLUME is declared here.
 EXPOSE 8080
 
+# The container's own health state, judged from the files the cleaner writes and not over HTTP, so
+# it holds without the web UI. The start period leaves a first cycle on a large tree time to finish.
+# The start interval is set because Docker 25+ would otherwise run the check every 5 s until then.
+HEALTHCHECK --interval=60s --timeout=10s --start-period=600s --start-interval=60s --retries=3 \
+    CMD ["unraid-cache-cleaner", "healthcheck"]
+
 ENTRYPOINT ["unraid-cache-cleaner"]
 CMD ["service"]

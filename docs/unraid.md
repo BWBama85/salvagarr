@@ -140,7 +140,8 @@ To reach it from this Unraid container:
      **WebUI** link points at the mapped port.
    - **Separate container:** add a second copy of this image with its
      **Post Arguments** / command set to `web`. Mount the same `/config` so it
-     reads the report the first container wrote.
+     reads the report the first container wrote, and give it the same
+     `POLL_INTERVAL_SECONDS`: its health state judges the first container's last cycle.
 3. The template maps host port → container `8080` (**WebUI Port**). Open the
    container's WebUI, or `http://<unraid-ip>:<mapped-port>/`.
 
@@ -208,6 +209,14 @@ Five scripts in [`scripts/`](../scripts) help diagnose a cleaner that connects t
 | `fresh-check.sh` | Needs explicit `WATCH_PATHS` (it refuses inferred roots, whose names come from qBittorrent). Forces a fresh dry-run and prints, from that scan's result, the would-delete count and size, the count and byte total of every eligible row in the state database, the files per top-level folder (up to 25 folders; files directly in a watch root count under the root), and the hardlink counts of up to ten sample files; `FRESH_CHECK_LIST=1` prints the full list (paths only with `SHOW_PATHS=1`); the check does not write `last-run.json`. Forces `DRY_RUN=true` on its own scan; refuses to run unless the container's `DRY_RUN` resolves to true as the service parses it (unset counts as true; another invalid setting fails the scan step instead), stops if the scan fails, and fails when the scan skipped a watch root (missing, not a directory, or not listable): once the scan's candidate sync commits, any candidates previously tracked under that root have been removed from tracking, as in every service cycle, while if the service's first root check finds none available it stops before the sync and candidates stay tracked; it says which. Check the root's mount and permissions, then run it again. With seeding retention enabled its scan includes a dry retention pass, but the script neither summarizes it nor says when it stopped, and that pass is in neither the run report nor the log: for a preview, read those of the service's own cycles. |
 | `why-not-eligible.sh` | For candidates that never become eligible: evaluates the grace-window and file-age predicates separately per candidate from the state database, and compares the stored mtime with the file's live mtime. Stored and configured paths (`STATE_DB_PATH`, `REPORT_PATH`) are shown only with `SHOW_PATHS=1`. |
 | `disk-space-audit.sh` | Accounts for the download pool's space: free space under each watch root of the saved last-run report, the cleaner's effective cleanup settings (no credentials or URLs), the last-run report's counts, and from its state database the orphan candidates it tracks and lifetime counts of deleted orphan files, removed empty directories and dry-run previews (not of torrents removed by seeding retention). Stored and configured paths (`STATE_DB_PATH`, `REPORT_PATH`) are shown only with `SHOW_PATHS=1`. A last-run report larger than 64 MiB is reported as unreadable instead of being read. |
+
+If the Docker page shows the container as **unhealthy**, its health check says why:
+
+```bash
+docker exec unraid-cache-cleaner unraid-cache-cleaner healthcheck
+```
+
+The README's [Health check](../README.md#health-check) section lists the reasons and what the check cannot see.
 
 Common real-world causes of a broken or misleading run:
 

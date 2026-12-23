@@ -328,6 +328,12 @@ The service fails closed:
 - failed deletes are logged and kept in state for later retries
 - seeding retention refuses a torrent it cannot judge, and stops, without failing the cycle, when qBittorrent does not answer, when it refuses the session (a `401`, or a `403` that a new login does not cure), or when its list does not tell where a torrent's data is
 
+A failed cycle leaves the process running, so whether cycles succeed is told from outside. `healthcheck`, which the image runs as its Docker `HEALTHCHECK`, and `/api/health` share one verdict over the saved reports (`health.py`):
+
+- `unknown`: no cycle and no Plex report were recorded. It exits 0, so a fresh install is never marked unhealthy by its own first start. A cleaner whose first cycle keeps failing stays here too, because nothing on disk tells the two apart.
+- `ok`: a report is there, and none shows a fault.
+- `degraded`: the last cycle finished more than three poll intervals ago or in the future, recorded errors, or left a report that cannot be used; or the Plex report holds errors. A failed cycle writes no report, so it shows as a stale one.
+
 ## Current Scope
 
 This version focuses on safe orphan cleanup for qBittorrent download/cache paths, with opt-in RAR extraction and seeding retention in the same cycle. It ships a web viewer for the Plex duplicate report (`web/`) and an opt-in, fail-closed action layer to reclaim duplicates from the browser (`web_actions.py`, `WEB_ENABLE_ACTIONS=true`), but does not yet:

@@ -8,7 +8,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/BWBama85/unraid-cache-cleaner/issues</Support>
   <Project>https://github.com/BWBama85/unraid-cache-cleaner</Project>
-  <Overview>Polls qBittorrent and safely deletes untracked leftovers from a mounted Unraid cache/download path after a grace period. Can also remove finished torrents, with their data, once they have met a seeding rule you set per tracker (off by default).</Overview>
+  <Overview>Polls qBittorrent and safely deletes untracked leftovers from a mounted Unraid cache/download path after a grace period. Can also remove finished torrents, with their data, once they have met a seeding rule you set per tracker (off by default). The container reports its own health: it turns unhealthy when its last completed cleanup cycle is more than three poll intervals old or recorded errors.</Overview>
   <Category>Downloaders:</Category>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/BWBama85/unraid-cache-cleaner/main/contrib/unraid-cache-cleaner.xml</TemplateURL>
@@ -29,7 +29,7 @@
   <Config Name="QBITTORRENT_VERIFY_TLS" Target="QBITTORRENT_VERIFY_TLS" Default="true" Mode="" Description="Disable only if your qBittorrent WebUI uses a self-signed certificate" Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
   <Config Name="ORPHAN_GRACE_SECONDS" Target="ORPHAN_GRACE_SECONDS" Default="21600" Mode="" Description="Seconds a file must stay orphaned before deletion" Type="Variable" Display="advanced" Required="false" Mask="false">21600</Config>
   <Config Name="MIN_FILE_AGE_SECONDS" Target="MIN_FILE_AGE_SECONDS" Default="1800" Mode="" Description="Minimum file age before deletion" Type="Variable" Display="advanced" Required="false" Mask="false">1800</Config>
-  <Config Name="POLL_INTERVAL_SECONDS" Target="POLL_INTERVAL_SECONDS" Default="300" Mode="" Description="Delay between scans in service mode" Type="Variable" Display="advanced" Required="false" Mask="false">300</Config>
+  <Config Name="POLL_INTERVAL_SECONDS" Target="POLL_INTERVAL_SECONDS" Default="300" Mode="" Description="Delay in seconds between scans in service mode. The container's health check calls the last cycle stale after three of these, so give a separate web container the same value as the cleaner." Type="Variable" Display="advanced" Required="false" Mask="false">300</Config>
   <Config Name="DELETE_EMPTY_DIRS" Target="DELETE_EMPTY_DIRS" Default="true" Mode="" Description="Remove empty directories after deleting orphan files" Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
   <Config Name="PROTECT_SINGLE_FILE_PARENT_DIRS" Target="PROTECT_SINGLE_FILE_PARENT_DIRS" Default="true" Mode="" Description="Protect dedicated subdirectories that contain active single-file torrents" Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
   <Config Name="STATE_DB_PATH" Target="STATE_DB_PATH" Default="/config/state.sqlite3" Mode="" Description="Persistent SQLite state database" Type="Variable" Display="advanced" Required="false" Mask="false">/config/state.sqlite3</Config>
