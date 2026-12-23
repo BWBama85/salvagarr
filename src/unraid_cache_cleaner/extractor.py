@@ -619,14 +619,17 @@ class Extractor:
                     chown_ok = self._chown_entry(path, owner, dest_dir)
             for name in dirs:
                 path = Path(current_root) / name
-                if not chown_ok or path in before_dirs:
+                if not chown_ok:
                     continue
                 try:
                     found = stat_or_none(path, follow_symlinks=False)
                 except OSError as exc:
+                    # It may be a link, and the walk may go through it. What is below is still
+                    # protected, but nothing more is chowned: the next extraction does that.
                     failure = failure or exc
+                    chown_ok = False
                     continue
-                if found is None or stat.S_ISLNK(found.st_mode):
+                if found is None or stat.S_ISLNK(found.st_mode) or path in before_dirs:
                     continue
                 chown_ok = self._chown_entry(path, owner, dest_dir)
         return tuple(produced), failure

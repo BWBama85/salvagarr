@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -403,28 +404,34 @@ class ExtractorTests(unittest.TestCase):
             self.assertNotIn(str(fx.watch_root / "rel" / "link.txt"), chowned)
 
     def test_ownership_never_goes_through_a_folder_link_that_cannot_be_looked_up(self) -> None:
-        with _Fixture() as fx:
-            fx.write_rar("rel/movie.rar")
-            library = Path(fx._tmp.name) / "library"  # out of the watch tree
-            library.mkdir()
-            link = fx.watch_root / "rel" / "link"
+        for existed in (False, True):
+            with self.subTest(link_existed_before=existed), _Fixture() as fx, contextlib.ExitStack() as mount:
+                fx.write_rar("rel/movie.rar")
+                library = Path(fx._tmp.name) / "library"  # out of the watch tree
+                library.mkdir()
+                (library / "film.mkv").write_text("film")
+                link = fx.watch_root / "rel" / "link"
+                if existed:
+                    link.symlink_to(library)
 
-            class LinkTool(FakeTool):
-                def extract(self, archive: Path, dest_dir: Path) -> None:
-                    super().extract(archive, dest_dir)
-                    os.symlink(library, link)
+                class LinkTool(FakeTool):
+                    def extract(self, archive: Path, dest_dir: Path) -> None:
+                        super().extract(archive, dest_dir)
+                        if not existed:
+                            link.symlink_to(library)
+                        mount.enter_context(failing_lookup(link))  # it can still be listed
 
-            chown_calls: list[str] = []
-            extractor = Extractor(
-                fx.config(extract_owner="99:100"),
-                tool=LinkTool(),
-                chown=lambda path, uid, gid: chown_calls.append(path),
-            )
+                chowned: list[str] = []
+                extractor = Extractor(
+                    fx.config(extract_owner="99:100"),
+                    tool=LinkTool(),
+                    chown=lambda path, uid, gid: chowned.append(path),
+                )
 
-            with failing_lookup(link):
-                extractor.extract_all((fx.watch_root,), dry_run=False)
+                (result,) = extractor.extract_all((fx.watch_root,), dry_run=False)
 
-            self.assertNotIn(str(link), chown_calls)
+                self.assertEqual(result.status, "failed")
+                self.assertEqual([path for path in chowned if path.startswith(str(link))], [])
 
     def test_chown_failure_is_non_fatal(self) -> None:
         with _Fixture() as fx:
@@ -577,8 +584,11 @@ class LedgerIdempotencyTests(unittest.TestCase):
                     super().extract(archive, dest_dir)
                     (dest_dir / "extra.mkv").write_text("extracted")
 
-            ledger = StateExtractionLedger(StateStore(fx.config().state_db_path))
-            extractor = Extractor(fx.config(), tool=TwoFileTool(), ledger=ledger)
+                def list_members(self, archive: Path) -> list[Path]:
+                    return [self._member(archive), Path("extra.mkv")]
+
+            store = StateStore(fx.config().state_db_path)
+            extractor = Extractor(fx.config(), tool=TwoFileTool(), ledger=StateExtractionLedger(store))
 
             with failing_lookup(fx.watch_root / "rel" / "extra.mkv"):
                 (failed,) = extractor.extract_all((fx.watch_root,), dry_run=False)
@@ -586,6 +596,7 @@ class LedgerIdempotencyTests(unittest.TestCase):
 
             (again,) = extractor.extract_all((fx.watch_root,), dry_run=False)
             self.assertEqual((again.status, set(again.outputs)), ("extracted", media))
+            self.assertEqual(store.get_protected_extracted_paths(0.0, protect_seconds=10**9), media)
 
     def test_extraction_records_protected_output_files(self) -> None:
         with _Fixture() as fx:
