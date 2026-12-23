@@ -327,7 +327,7 @@ The service fails closed:
 
 - missing credentials stops the run
 - missing watch roots stop the run
-- a failed lookup is not taken for a missing file: the run stops where a torrent's folder, a watch root or a file about to be deleted cannot be looked up, as on a failing mount; an archive whose output cannot be looked up counts as failed; and a media folder that cannot be looked up does not count as unmounted
+- a failed lookup is not taken for a missing file: the run stops where a torrent's folder, a watch root or a file about to be deleted cannot be looked up, as on a failing mount; an archive whose output cannot be looked up counts as failed; and the hash pass does not take a media folder that cannot be looked up for an unmounted one
 - files are only removed in non-dry-run mode
 - failed deletes are logged and kept in state for later retries
 - seeding retention refuses a torrent it cannot judge, and stops, without failing the cycle, when qBittorrent does not answer, when it refuses the session (a `401`, or a `403` that a new login does not cure), or when its list does not tell where a torrent's data is
