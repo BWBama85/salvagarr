@@ -53,4 +53,5 @@ It posts to the operator's Discord and raises an Unraid notification. Exit 1 mea
 - Read a file whose size you must bound through an unbuffered descriptor, in a loop that never asks for more than the remaining allowance, where only `b""` ends it and a `None` (would block) fails; test a file that grows after `fstat` and a read that would block.
 - When a test puts a path into a shell command, quote it with `shlex.quote`: a checkout can be in a folder with a space in its name (#172).
 - When a test module imports a helper from `tests/`, it puts that folder on `sys.path` itself: discovery does so, `python3 -m unittest tests.<module>` does not (#239).
+- When code decides by whether something is at a path, it asks `planner.stat_or_none` or `planner.is_directory`, not `Path.exists()`, `is_dir()` or `is_symlink()`: since Python 3.14 those answer `False` to every error, so a failing mount reads as "not there" (#239).
 <!-- baseline:end -->

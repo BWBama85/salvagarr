@@ -51,7 +51,7 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple
 
 from . import dedupe
 from .models import DuplicateGroup, HashBucket, MediaCopy
-from .planner import map_media_path
+from .planner import is_directory, map_media_path
 
 if TYPE_CHECKING:  # only for the type annotation; no runtime coupling to state.py
     from .state import HashCache
@@ -285,12 +285,10 @@ def _roots_mounted(path_map: Sequence[Tuple[Path, Path]]) -> bool:
     """True when at least one mapped container root exists as a directory.
 
     Distinguishes "the media volume is not mounted here" (skip the pass, warn once)
-    from a single missing file (that copy is unhashable, others proceed)."""
+    from a single missing file (that copy is unhashable, others proceed). A root that
+    cannot be looked up is neither: that raises ``OSError``, and the last report stays."""
 
-    return any(
-        container_prefix.exists() and container_prefix.is_dir()
-        for _plex_prefix, container_prefix in path_map
-    )
+    return any(is_directory(container_prefix) for _plex_prefix, container_prefix in path_map)
 
 
 def _confirm_status(mode: str) -> str:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import sys
@@ -11,7 +12,9 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # for a run by module name
 
+from _failing_lookup import failing_lookup
 from unraid_cache_cleaner import dedupe, hasher
 from unraid_cache_cleaner.models import DuplicateGroup, HashBucket, MediaCopy
 from unraid_cache_cleaner.state import HashCache
@@ -373,6 +376,14 @@ class ConfirmGroupsTests(unittest.TestCase):
         out, warnings = hasher.confirm_groups([group], path_map, hasher.HASH_FULL)
         self.assertEqual(out[0].hash_status, "")
         self.assertTrue(any("mounted here" in w for w in warnings))
+
+    def test_a_root_that_cannot_be_looked_up_is_raised_and_does_not_skip_the_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fx = self._fixture(tmpdir)
+            group = _identical_group(_copy(1, "a.mkv", 10), _copy(2, "b.mkv", 10))
+            with failing_lookup(fx.root), self.assertRaises(OSError) as raised:
+                hasher.confirm_groups([group], fx.path_map, hasher.HASH_FULL)
+            self.assertEqual(raised.exception.errno, errno.EIO)
 
     def test_zero_byte_copies_confirm(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
