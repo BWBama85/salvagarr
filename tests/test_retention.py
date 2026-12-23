@@ -582,14 +582,16 @@ class RetentionPassTests(unittest.TestCase):
 
     def test_what_changed_since_the_list_was_fetched_is_judged_anew(self) -> None:
         # The cycle can extract an archive for an hour after it fetched the list it hands over.
-        changes = {
-            "shares data with twin": [_torrent("done"), _torrent("twin", content_path=Path("/data/done"))],
-            "state 'checkingUP' is not": [_torrent("done", state="checkingUP")],
-            "no longer in qBittorrent": [],
-            "": [_torrent("done", seeding_time=60)],  # removed and added again: not yet
-        }
-        for reason, now in changes.items():
-            with self.subTest(reason=reason):
+        again = dict(added_at=ADDED + DAY, completed_at=ADDED + DAY, ratio=1.0)
+        changes = (
+            ("shares data with twin", [_torrent("done"), _torrent("twin", content_path=Path("/data/done"))]),
+            ("state 'checkingUP' is not", [_torrent("done", state="checkingUP")]),
+            ("no longer in qBittorrent", []),
+            ("no longer in qBittorrent", [_torrent("done", **again)]),  # the trackers asked for were the old one's
+            ("", [_torrent("done", seeding_time=60)]),  # not yet, by figures that went back
+        )
+        for reason, now in changes:
+            with self.subTest(reason=reason, now=len(now)):
                 client = FakeClient(torrents=[*now, _torrent("other", content_path=Path("/moved/other"))])
                 outcomes, actions, errors, logs = self._run(client, _torrent("done"), _torrent("other"))
                 # No request that could fail, or take time, stands between the new list and a removal.

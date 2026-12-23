@@ -358,9 +358,9 @@ class RetentionPass:
     """Judges a cycle's torrents and removes, with its data, each one whose obligation is met.
 
     A torrent that cannot be judged is refused with a reason, never skipped quietly, and an HTTP error
-    about one torrent refuses that torrent. When qBittorrent gives no answer, refuses the session or sends
-    no usable list, or when it cannot be told where some torrent's data is, the pass stops and removes
-    nothing more.
+    about one torrent refuses that torrent, or is recorded as its failed removal. When qBittorrent gives no
+    answer, refuses the session or sends no usable list, or when it cannot be told where some torrent's data
+    is, the pass stops and removes nothing more.
     """
 
     def __init__(self, client: QbittorrentClient, config: Config, clock: Callable[[], float] = time.time) -> None:
@@ -373,9 +373,9 @@ class RetentionPass:
 
         Every torrent is judged before the first one is removed, so a failure while judging removes
         nothing. ``torrents`` can be old by then, and another torrent can have been added on the same data.
-        So those that have met their obligation are judged once more on a new list, with no other request
-        between that list and the removals. The pass never raises: what it removed before a failure must
-        still be recorded.
+        So, except in a dry run, those that have met their obligation are judged once more on a new list,
+        with no other request between that list and the removals. The pass never raises: what it removed
+        before a failure must still be recorded.
         """
 
         actions: list[ActionRecord] = []
@@ -424,8 +424,10 @@ class RetentionPass:
                 latest = {pair[0].torrent_hash: pair for pair in zip(current, data_sharers(current))}
                 still_there = []
                 for torrent, _verdict in met:
-                    if torrent.torrent_hash in latest:
-                        still_there.append(latest[torrent.torrent_hash])
+                    pair = latest.get(torrent.torrent_hash)
+                    # One that was added again is another torrent, whose trackers can be other ones.
+                    if pair is not None and pair[0].added_at == torrent.added_at:
+                        still_there.append(pair)
                     else:
                         record(logging.WARNING, "refused", torrent, _refusal(torrent, "no longer in qBittorrent"))
                 met = list(finished(still_there))
