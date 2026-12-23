@@ -194,6 +194,7 @@ class QbittorrentClient(JsonHttpClient):
                     progress=float(item.get("progress", 0.0)),
                     ratio=_number(item.get("ratio")),
                     seeding_time=_number(item.get("seeding_time")),
+                    active_time=_number(item.get("time_active")),
                     size=_byte_count(item.get("size")),
                     total_size=_byte_count(item.get("total_size")),
                     added_at=_number(item.get("added_on")),
