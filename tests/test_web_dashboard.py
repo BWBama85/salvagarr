@@ -411,36 +411,45 @@ class DashboardPageTests(_Dashboard):
             self.store()
             self.write_run()
 
-        def an_action(name: str) -> None:
-            self.store().record_actions([_action("/data/old", name, "deleted", 1)], NOW)
+        def actions(*names: str) -> None:
+            for name in names:
+                self.store().record_actions([_action("/data/old", name, "deleted", 1)], NOW)
+
+        def by_hand() -> None:  # the one-shot `extract` records no action and writes no report
+            self.extracted("/data/by-hand.rar")
 
         scanned = "Scanned, and there is no space to give back."
         no_database = "No usable state database, so orphaned files are not counted."
-        no_cycle = "No cleanup cycle recorded yet, so orphaned files are not counted."
+        no_run = "No usable run report, so orphaned files are not counted."
         no_report = "No usable duplicate report, so redundant copies are not counted."
         for sources, sentences in (
             ([a_cycle, lambda: self.duplicates(0)], [scanned]),
             ([a_cycle], [scanned, no_report]),
             ([lambda: self.duplicates(0)], [scanned, no_database]),
-            # The service creates the database before its first cycle ends, and `extract` without any cycle.
-            ([self.store, lambda: self.duplicates(0)], [scanned, no_cycle]),
-            ([lambda: self.extracted("/data/by-hand.rar")], ["Nothing scanned yet.", no_cycle, no_report]),
-            ([lambda: an_action("web-reclaim:radarr")], ["Nothing scanned yet.", no_cycle, no_report]),
-            # README has the owner of a retired cleaner move its last report away.
-            ([lambda: an_action("delete")], [scanned, no_report]),
+            ([self.store, lambda: self.duplicates(0)], [scanned, no_run]),  # the first cycle has not ended
+            ([by_hand], ["Nothing scanned yet.", no_run, no_report]),
+            # The owner of a retired cleaner has moved its last report away, as README says. Newer
+            # reclaims can fill the whole list of actions, so neither a scan nor its absence is claimed.
+            ([lambda: actions("delete")], [no_run, no_report]),
+            ([lambda: actions("delete", *["web-reclaim:radarr"] * 10)], [no_run, no_report]),
+            ([lambda: actions("web-reclaim:radarr")], [no_run, no_report]),
             ([self.write_run], [no_database, no_report]),
+            ([lambda: self.plex.write_text("{}")], [no_database, no_report]),
         ):
-            with self.subTest(sentences):
+            with self.subTest(sentences, sources=len(sources)):
                 self.setUp()  # a folder of its own for each
                 for source in sources:
                     source()
                 self.assertIn(f'<h2>Space ledger</h2><div class="empty">{" ".join(sentences)}</div>', self.drawn())
+        self.setUp()
+        by_hand()
+        self.assertNotIn("Nothing scanned", self.drawn(activity={"history_locked": True}))  # there may be reclaims
 
-    def test_orphaned_files_are_not_counted_before_a_cycle_has_looked_for_them(self) -> None:
+    def test_orphaned_files_are_not_counted_while_nothing_shows_a_cycle(self) -> None:
         self.store()
         self.duplicates(5)
         html = self.drawn()
-        self.assertIn(("/cleanup", "—", "No cleanup cycle recorded yet"), self.tiles(html))
+        self.assertIn(("/cleanup", "—", "No usable run report"), self.tiles(html))
         self.assertIn('orphaned files are not counted.</p><div class="ledger"', html)
         self.assertEqual(re.findall(r'class="key (\w+)"', html), ["reclaimable"])
         # An orphan on record was found by a cycle, whatever became of that cycle's report.
@@ -535,7 +544,7 @@ class DashboardPageTests(_Dashboard):
     def test_the_health_line_where_nothing_is_wrong_and_nothing_is_known(self) -> None:
         self.duplicates(5)
         facts = self.facts(self.drawn())
-        self.assertEqual((facts["/cleanup"], facts["/duplicates"]), ("no data no cycle recorded yet", "no data report without a date"))
+        self.assertEqual((facts["/cleanup"], facts["/duplicates"]), ("no data no report of a finished cycle", "no data report without a date"))
         for enabled, failed, said in ((False, None, "off in this web process"), (True, 0, "on no failed archive on record")):
             html = self.drawn(health={"extraction": {"enabled": enabled, "failed_count": failed}})
             self.assertEqual(self.facts(html)["/extraction"], said)

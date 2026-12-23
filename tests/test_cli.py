@@ -362,6 +362,15 @@ class HealthcheckCliTests(unittest.TestCase):
                 self.assertEqual(len(done.stdout.splitlines()), 1, done.stdout)
 
 
+class HelpTests(unittest.TestCase):
+    def test_both_help_texts_say_what_the_web_command_serves(self) -> None:
+        for args in (["--help"], ["web", "--help"]):
+            with self.subTest(args):
+                with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit):
+                    cli.main(args)
+                self.assertIn("Serve the web UI: a dashboard,", " ".join(out.getvalue().split()))
+
+
 class SafePrintTests(unittest.TestCase):
     class _AsciiStdout(io.StringIO):
         """Stand-in for a non-UTF-8 terminal: rejects non-ASCII on write."""

@@ -47,11 +47,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Extract RAR archives in the download path so *arr can import them "
         "(opt-in via EXTRACT_ENABLED; honors DRY_RUN).",
     )
-    subparsers.add_parser(
-        "web",
-        help="Serve the web UI: a dashboard, the existing Plex duplicate report, and pages for "
-        "cleanup, extraction and logs, each with a JSON API (read-only unless WEB_ENABLE_ACTIONS is true).",
+    web = (
+        "Serve the web UI: a dashboard, the existing Plex duplicate report, and pages for "
+        "cleanup, extraction and logs, each with a JSON API (read-only unless WEB_ENABLE_ACTIONS is true)."
     )
+    subparsers.add_parser("web", help=web, description=web)
     subparsers.add_parser(
         "healthcheck",
         help="Print one line on whether the cleaner is working, judged from the files it "

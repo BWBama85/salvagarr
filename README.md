@@ -546,7 +546,7 @@ The address itself, `/`, opens the **dashboard**. It draws what `/api/dashboard`
 - the **space ledger**: one bar with the sizes of the orphaned files whose timers still run, of the eligible ones, and of the copies the duplicate report lists as reclaimable;
 - the ten newest orphan-cleanup, extraction and reclaim actions.
 
-Each part but the first links to its page. A source that cannot be read is named instead of shown as zero, orphaned files are not counted before a cleanup cycle has looked for them, and a fresh install gets a pointer to the [Quick Start](#quick-start-on-unraid) until something has been recorded. The dashboard deletes nothing and does not refresh itself.
+Each part but the first links to its page. A source that cannot be read is named instead of shown as zero, orphaned files are counted once a cleanup cycle has left its report or an orphan on record, and a fresh install gets a pointer to the [Quick Start](#quick-start-on-unraid) until something has been recorded. The dashboard deletes nothing and does not refresh itself.
 
 Core routes are:
 

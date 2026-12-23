@@ -78,7 +78,7 @@ def _health(payload: dict) -> str:
     if cleanup["last_finished_at"] is not None:
         cycle = f"last cycle finished {_ago(now, cleanup['last_finished_at'])}"
     else:
-        cycle = "last run not usable" if cleanup["reasons"] else "no cycle recorded yet"
+        cycle = "last run not usable" if cleanup["reasons"] else "no report of a finished cycle"
 
     report_tag = _STATE_TAGS[report["status"]]
     if report["generated_at"] is not None:
@@ -124,17 +124,14 @@ def _uncounted(payload: dict) -> Tuple[str, str]:
     """Why there is no figure for the orphaned files, and for the redundant copies ("" where there is one).
 
     That the state database opens does not mean that anything was scanned: it is created before the
-    first cycle ends, and also by the action layer and by ``extract``. A cycle leaves its report, an
-    orphan or an action."""
+    first cycle ends, and also by the action layer and by ``extract``. So without a run report its
+    count stands only where it holds an orphan. The actions do not tell: the payload has the newest alone."""
 
     cleanup, orphans, copies = payload["cleanup"], "", ""
     if not cleanup["available"]:
         orphans = "No usable state database"
-    elif payload["health"]["cleanup"]["status"] == UNKNOWN and not (
-        cleanup["eligible_count"] or cleanup["waiting_count"]
-        or any(not row["action"].startswith("web-reclaim:") for row in payload["activity"]["rows"])
-    ):
-        orphans = "No cleanup cycle recorded yet"
+    elif payload["health"]["cleanup"]["status"] == UNKNOWN and not (cleanup["eligible_count"] or cleanup["waiting_count"]):
+        orphans = "No usable run report"
     if not payload["duplicates"]["available"]:
         copies = "No usable duplicate report"
     return orphans, copies
@@ -162,14 +159,15 @@ def _headlines(payload: dict) -> str:
 
 
 def _ledger(payload: dict) -> str:
-    ledger, (no_orphans, no_copies) = payload["ledger"], _uncounted(payload)
+    ledger, activity, (no_orphans, no_copies) = payload["ledger"], payload["activity"], _uncounted(payload)
     notes = [f"{no_orphans}, so orphaned files are not counted."] if no_orphans else []
     if no_copies:
         notes.append(f"{no_copies}, so redundant copies are not counted.")
     if ledger["empty"]:
         if len(notes) < 2:
             notes.insert(0, "Scanned, and there is no space to give back.")
-        elif payload["health"]["cleanup"]["status"] == UNKNOWN:
+        elif payload["cleanup"]["available"] and not (activity["rows"] or activity["history_locked"]):
+            # There is no run report, and the record can be read and holds no trace of a cycle or a reclaim.
             notes.insert(0, "Nothing scanned yet.")
         return f'<div class="empty">{" ".join(notes)}</div>'
 
