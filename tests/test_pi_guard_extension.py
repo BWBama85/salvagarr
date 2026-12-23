@@ -7,6 +7,7 @@ each test only asks the extension what Pi would ask it before a tool runs.
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -107,9 +108,9 @@ class PiGuardExtensionTests(unittest.TestCase):
 
     def test_the_guard_judges_from_the_sessions_folder_and_for_this_project(self) -> None:
         (self.folder / "job.sh").write_text("rm -rf ~/x\n", encoding="utf-8")
-        script, state = outcomes(
-            [bash("sh job.sh", self.folder), bash("rm -rf %s/.claude/state/probe" % ROOT, self.folder)],
-            env={"CLAUDE_PROJECT_DIR": str(self.folder)})
+        probe = shlex.quote(str(ROOT / ".claude/state/probe"))
+        script, state = outcomes([bash("sh job.sh", self.folder), bash("rm -rf " + probe, self.folder)],
+                                 env={"CLAUDE_PROJECT_DIR": str(self.folder)})
         self.assertIn("(in job.sh)", script["reason"])
         self.assertFalse(state["blocked"], state["reason"])
 
