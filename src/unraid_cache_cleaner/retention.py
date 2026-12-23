@@ -1,8 +1,9 @@
-"""Per-tracker seeding retention: may a finished torrent be removed? (#113)
+"""Per-tracker seeding retention: remove a finished torrent once its tracker's obligation is met (#113).
 
-Decision logic: nothing here talks to qBittorrent or changes a file. A torrent *and its data* are
-removed on an ``eligible`` verdict, and a wrong one is a hit-and-run penalty on a private tracker, so
-a fact that is missing, unreadable or unknown is a refusal that says why, never a guess.
+:func:`judge` decides about one torrent, without I/O, and :class:`RetentionPass` applies it to a
+cycle's torrents. A torrent *and its data* are removed on an ``eligible`` verdict, and a wrong one is a
+hit-and-run penalty on a private tracker, so a fact that is missing, unreadable or unknown is a refusal
+that says why, never a guess.
 
 A tracker is recognised only by the exact hosts of the torrent's full announce list. Its name need
 not appear in any of them, and one tracker can announce under several unrelated domains.
@@ -11,16 +12,27 @@ not appear in any of them, and one tracker can announce under several unrelated 
 from __future__ import annotations
 
 import errno
+import logging
 import math
 import os
 import re
-from collections import deque
+import time
+import traceback
+import urllib.error
+from collections import Counter, deque
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import chain
 from pathlib import Path
-from typing import Iterable, Optional, Sequence
+from typing import TYPE_CHECKING, Callable, Iterable, Iterator, Optional, Sequence
 
-from .models import TorrentRecord
+from .models import ActionRecord, TorrentRecord
+from .qbittorrent import QbittorrentClient, QbittorrentClientError
+
+if TYPE_CHECKING:  # config.py imports the rule parser from here
+    from .config import Config
+
+LOGGER = logging.getLogger(__name__)
 
 #: What a verdict says: the obligation is met, not met yet, or cannot be judged.
 ELIGIBLE = "eligible"
@@ -302,3 +314,174 @@ def counted_seeding_time(torrent: TorrentRecord) -> Optional[float]:
     if not _readable(torrent.seeding_time):
         return torrent.seeding_time  # for the verdict to refuse, by its value
     return max(0, min(torrent.seeding_time, torrent.active_time) - (torrent.completed_at - torrent.added_at))
+
+
+#: The audit name of everything the pass records.
+RETENTION_ACTION = "retention-remove"
+
+#: HTTP answers about the session, not about one torrent. Every later call would get them too, and after
+#: a 403 each would log in again; failed logins end in a ban of this address.
+_SESSION_REFUSED = (401, 403)
+
+#: What is expected to stop a pass, or to end one removal. Only these are recorded with their text, which is
+#: written for it. That of any other exception could hold anything, an announce URL with its passkey included.
+_EXPECTED = (QbittorrentClientError, UnlocatedData)
+
+
+def _refusal(torrent: TorrentRecord, reason: str) -> RetentionVerdict:
+    return RetentionVerdict(REFUSED, None, torrent.seeding_time, torrent.ratio, reason=reason)
+
+
+def _stops_the_pass(exc: Exception) -> bool:
+    """Whether ``exc`` says that qBittorrent cannot be relied on, not that one torrent has a problem."""
+
+    status = getattr(exc, "status_code", None)
+    return status is None or status in _SESSION_REFUSED
+
+
+def _may_have_happened(exc: Exception) -> bool:
+    """Whether a removal that failed with ``exc`` can have been carried out all the same: it was sent, and
+    what came back is no answer, or a server error such as a proxy's timeout."""
+
+    status = getattr(exc, "status_code", None)
+    never_sent = isinstance(exc.__cause__, urllib.error.URLError)
+    return not never_sent and (status is None or status >= 500)
+
+
+def _describe(exc: Exception) -> str:
+    """What the record says about ``exc``."""
+
+    return str(exc) if isinstance(exc, _EXPECTED) else type(exc).__name__
+
+
+class RetentionPass:
+    """Judges a cycle's torrents and removes, with its data, each one whose obligation is met.
+
+    A torrent that cannot be judged is refused with a reason, never skipped quietly, and an HTTP error
+    about one torrent refuses that torrent. When qBittorrent gives no answer, refuses the session or sends
+    no usable list, or when it cannot be told where some torrent's data is, the pass stops and removes
+    nothing more.
+    """
+
+    def __init__(self, client: QbittorrentClient, config: Config, clock: Callable[[], float] = time.time) -> None:
+        self._client = client
+        self._config = config
+        self._clock = clock
+
+    def run(self, torrents: Sequence[TorrentRecord]) -> tuple[list[ActionRecord], list[str]]:
+        """Return what one pass did, for the caller to record, and the error that stopped it, if any.
+
+        Every torrent is judged before the first one is removed, so a failure while judging removes
+        nothing. ``torrents`` can be old by then, and another torrent can have been added on the same data.
+        So those that have met their obligation are judged once more on a new list, with no other request
+        between that list and the removals. The pass never raises: what it removed before a failure must
+        still be recorded.
+        """
+
+        actions: list[ActionRecord] = []
+        errors: list[str] = []
+        if not self._config.retention_enabled:
+            return actions, errors
+        counts: Counter[str] = Counter()
+        met: list[tuple[TorrentRecord, RetentionVerdict]] = []
+        trackers = lru_cache(maxsize=None)(self._client.fetch_trackers)  # one request per torrent
+
+        def record(
+            level: int, status: str, torrent: TorrentRecord, verdict: RetentionVerdict, note: str = ""
+        ) -> None:
+            # Cross-seeded torrents have one path and usually one name. Only the hash tells them apart.
+            rule = f"{verdict.rule}: " if verdict.rule else ""
+            counted = "" if verdict.seeding_time == torrent.seeding_time else f", counted={verdict.seeding_time}"
+            message = (
+                f"{torrent.name}: {rule}{verdict.reason or f'{verdict.condition} met'} (hash={torrent.torrent_hash}, "
+                f"seeding_time={torrent.seeding_time}{counted}, ratio={verdict.ratio}){note}"
+            )
+            counts[status] += 1
+            actions.append(
+                ActionRecord(torrent.content_path, RETENTION_ACTION, status, torrent.size or 0, message)
+            )
+            LOGGER.log(level, "Retention %s %s", status, message)
+
+        def finished(
+            pairs: Iterable[tuple[TorrentRecord, Optional[TorrentRecord]]]
+        ) -> Iterator[tuple[TorrentRecord, RetentionVerdict]]:
+            """Those of the torrents, each given with its sharer, that have met their obligation."""
+
+            for torrent, sharer in pairs:
+                verdict = self._judge(torrent, sharer, trackers)
+                if verdict.status == ELIGIBLE:
+                    yield torrent, verdict
+                elif verdict.status == REFUSED:
+                    record(logging.WARNING, "refused", torrent, verdict)
+                else:
+                    counts[verdict.status] += 1
+
+        try:
+            for found in finished(zip(torrents, data_sharers(torrents))):
+                met.append(found)  # one by one, so that the summary has them when judging fails
+            if met and not self._config.dry_run:
+                current = self._client.fetch_torrents()
+                latest = {pair[0].torrent_hash: pair for pair in zip(current, data_sharers(current))}
+                still_there = []
+                for torrent, _verdict in met:
+                    if torrent.torrent_hash in latest:
+                        still_there.append(latest[torrent.torrent_hash])
+                    else:
+                        record(logging.WARNING, "refused", torrent, _refusal(torrent, "no longer in qBittorrent"))
+                met = list(finished(still_there))
+
+            for torrent, verdict in met:
+                if self._config.dry_run:
+                    record(logging.INFO, "would_remove", torrent, verdict)
+                    continue
+                try:
+                    self._client.remove_torrent(torrent.torrent_hash)
+                except Exception as exc:  # noqa: BLE001 — whatever ended it, the attempt goes on record
+                    doubt = "; qBittorrent may have removed it" if _may_have_happened(exc) else ""
+                    record(logging.ERROR, "failed", torrent, verdict, f": {_describe(exc)}{doubt}")
+                    if _stops_the_pass(exc):
+                        raise
+                else:
+                    record(logging.INFO, "removed", torrent, verdict)
+        except Exception as exc:  # noqa: BLE001 — see above
+            left = len(torrents) - sum(counts.values())
+            errors.append(f"Retention pass stopped with {left} of {len(torrents)} torrents left: {_describe(exc)}")
+            # The log also says where an unexpected exception was raised, but no more of its text.
+            where = [] if isinstance(exc, _EXPECTED) else ["\n", *traceback.format_tb(exc.__traceback__)]
+            LOGGER.error("%s%s", errors[0], "".join(where).rstrip())
+
+        LOGGER.info(
+            "Retention pass: eligible=%s removed=%s would_remove=%s failed=%s refused=%s not_yet=%s left=%s dry_run=%s",
+            len(met), counts["removed"], counts["would_remove"], counts["failed"], counts["refused"],
+            counts[NOT_YET], len(torrents) - sum(counts.values()), self._config.dry_run,
+        )
+        return actions, errors
+
+    def _judge(
+        self, torrent: TorrentRecord, sharer: Optional[TorrentRecord], trackers: Callable[[str], Sequence[str]]
+    ) -> RetentionVerdict:
+        """One torrent's verdict. Its trackers are asked for only when nothing else rules it out."""
+
+        reason = unreliable(torrent, self._clock())
+        if reason is not None:
+            return _refusal(torrent, reason)
+        seeding_time = torrent.seeding_time
+        announce_urls: Sequence[str] = ()  # not asked for: an incomplete torrent is refused in any case
+        if torrent.progress >= 1.0:
+            if sharer is not None:
+                return _refusal(torrent, f"shares data with {sharer.name} (hash {sharer.torrent_hash})")
+            seeding_time = counted_seeding_time(torrent)
+            try:
+                announce_urls = trackers(torrent.torrent_hash)
+            except QbittorrentClientError as exc:
+                if _stops_the_pass(exc):
+                    raise
+                return _refusal(torrent, f"tracker list unavailable: {exc}")
+        return judge(
+            progress=torrent.progress,
+            seeding_time=seeding_time,
+            ratio=torrent.ratio,
+            announce_urls=announce_urls,
+            rules=self._config.retention_rules,
+            seed_buffer_seconds=self._config.retention_seed_buffer_seconds,
+        )
