@@ -1,4 +1,5 @@
-"""Seeding-retention tests: the per-torrent verdict (#160) and whose data a torrent has (#218)."""
+"""Seeding-retention tests: the per-torrent verdict (#160), whose data a torrent has (#218), and which of
+qBittorrent's figures count (#219)."""
 
 from __future__ import annotations
 
@@ -22,12 +23,16 @@ from unraid_cache_cleaner.retention import (
     RetentionRule,
     RetentionVerdict,
     UnlocatedData,
+    counted_seeding_time,
     data_sharers,
     judge,
+    unreliable,
 )
 
 DAY = 86400
 BUFFER = 14400
+ADDED = 1_700_000_000
+NOW = ADDED + 1000 * DAY
 PASSKEY = "0123456789abcdef"
 
 DARKPEERS = RetentionRule("Darkpeers", frozenset({"darkpeers.org"}), 6 * DAY, 1.0)
@@ -188,6 +193,7 @@ def _torrent(name: str, **facts: object) -> TorrentRecord:
     given: dict[str, object] = dict(
         torrent_hash=f"id-{name}", name=name, state="stalledUP", save_path=Path("/data"),
         content_path=Path("/data") / name, progress=1.0, size=1234, total_size=1234,
+        seeding_time=99 * DAY, active_time=999 * DAY, added_at=ADDED, completed_at=ADDED,
     )
     given.update(facts)
     return TorrentRecord(**given)  # type: ignore[arg-type]
@@ -304,6 +310,92 @@ class DataSharerTests(unittest.TestCase):
                         self._assert_unlocated("Permission denied", content_path=path)
             finally:
                 private.chmod(0o700)
+
+
+class ListedFiguresTests(unittest.TestCase):
+    """What qBittorrent's torrent list says about a finished torrent, and how far it goes (#219)."""
+
+    def test_a_finished_torrent_at_rest_gives_no_reason_to_refuse_it(self) -> None:
+        for state in ("uploading", "stalledUP", "queuedUP", "forcedUP", "pausedUP", "stoppedUP"):
+            with self.subTest(state=state):
+                self.assertIsNone(unreliable(_torrent("one", state=state), NOW))
+        self.assertIsNone(unreliable(_torrent("empty files", size=0, total_size=0), NOW))
+
+    def test_any_other_state_does(self) -> None:
+        # A check reports its own progress, so 0.4 here does not mean an incomplete torrent.
+        for state, progress in (("checkingUP", 0.4), ("checkingUP", 1.0), ("checkingDL", 0.4), ("error", 1.0),
+                                ("moving", 1.0), ("missingFiles", 1.0), ("unknown", 1.0)):
+            with self.subTest(state=state, progress=progress):
+                reason = unreliable(_torrent("one", state=state, progress=progress), NOW)
+                self.assertEqual(reason, f"state {state!r} is not that of a finished torrent at rest")
+
+    def test_an_incomplete_torrent_is_left_to_the_verdict(self) -> None:
+        for state in ("downloading", "stalledDL", "stoppedDL", "error", "missingFiles"):
+            with self.subTest(state=state):
+                torrent = _torrent("one", state=state, progress=0.99, size=10, completed_at=-1)
+                self.assertIsNone(unreliable(torrent, NOW))
+
+    def test_deselected_files_do(self) -> None:
+        for size, total_size in ((1234, 5678), (0, 1234), (None, 1234), (1234, None), (None, None)):
+            with self.subTest(size=size, total_size=total_size):
+                reason = unreliable(_torrent("one", size=size, total_size=total_size), NOW)
+                self.assertEqual(reason, f"selected size {size} is not the total size {total_size}")
+
+    def _assert_times(self, usable: bool, **times: object) -> None:
+        given = {"added_at": ADDED, "completed_at": ADDED, "active_time": 999 * DAY, **times}
+        reason = unreliable(_torrent("one", **given), NOW)
+        shown = "added {added_at!r}, complete {completed_at!r}, active {active_time!r}".format(**given)
+        self.assertEqual(reason, None if usable else f"no usable times ({shown})")
+
+    def test_times_that_are_missing_or_no_numbers_do(self) -> None:
+        for name in ("added_at", "completed_at", "active_time"):
+            for bad in (None, -1, float("nan"), float("inf"), True, "9"):
+                with self.subTest(name=name, bad=bad):
+                    self._assert_times(False, **{name: bad})
+        self._assert_times(False, added_at=0)
+        self._assert_times(False, completed_at=0)
+        self._assert_times(True, active_time=0)
+
+    def test_times_that_cannot_be_do(self) -> None:
+        latest = NOW + 3600  # the clock of qBittorrent's host may be a little ahead of this one
+        for usable, times in (
+            (True, dict(completed_at=ADDED)), (False, dict(completed_at=ADDED - 1)),
+            (True, dict(added_at=NOW - DAY, completed_at=latest, active_time=DAY)),
+            (False, dict(added_at=NOW - DAY, completed_at=latest + 1, active_time=DAY)),
+            # Set forward while qBittorrent runs, that clock adds the jump to the active time (and to the seed time).
+            (True, dict(added_at=NOW - DAY, completed_at=NOW - DAY, active_time=DAY + 3600)),
+            (False, dict(added_at=NOW - DAY, completed_at=NOW - DAY, active_time=DAY + 3601)),
+            (False, dict(added_at=NOW - DAY, completed_at=NOW, active_time=3000 * DAY)),
+        ):
+            with self.subTest(**times):
+                self._assert_times(usable, **times)
+
+    def _counted(self, **facts: object) -> object:
+        return counted_seeding_time(_torrent("one", **facts))
+
+    def test_seed_time_from_before_the_torrent_was_complete_does_not_count(self) -> None:
+        # One episode was selected and seeded for 99 days, then the rest of the season: its tracker starts there.
+        # qBittorrent's count goes on, and at once passes a limit of its own that stops the torrent.
+        for early in (0, 1, 3600, 99 * DAY, 522 * DAY):
+            for since in (0, 60, 7 * DAY):
+                for state in ("stoppedUP", "stalledUP"):
+                    with self.subTest(early=early, since=since, state=state):
+                        facts = dict(state=state, completed_at=ADDED + early, seeding_time=early + since)
+                        self.assertEqual(self._counted(**facts), since)
+        self.assertEqual(self._counted(completed_at=ADDED + DAY, seeding_time=60), 0)  # never below zero
+
+    def test_no_more_seed_time_counts_than_the_torrent_was_active(self) -> None:
+        # With libtorrent 2.0.11, a recheck of a stopped torrent counts all the time since it was started as seeding.
+        for early in (0, 30 * DAY):  # a download that was active all the time before it was complete
+            for since in (0, DAY):
+                with self.subTest(early=early, since=since):
+                    facts = dict(completed_at=ADDED + early, active_time=early + since, seeding_time=early + 90 * DAY)
+                    self.assertEqual(self._counted(**facts), since)
+
+    def test_a_seed_time_that_cannot_be_read_is_left_to_the_verdict(self) -> None:
+        for bad in (None, -1, "9"):
+            with self.subTest(bad=bad):
+                self.assertEqual(self._counted(seeding_time=bad), bad)
 
 
 if __name__ == "__main__":

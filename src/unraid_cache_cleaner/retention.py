@@ -253,3 +253,52 @@ def data_sharers(torrents: Sequence[TorrentRecord]) -> list[Optional[TorrentReco
         return next((other for other in near if other is not torrent), None)
 
     return [sharer(torrent, way) for torrent, way in zip(torrents, ways)]
+
+
+#: qBittorrent's states of a finished torrent that is seeding, waiting or stopped (``pausedUP`` before
+#: 5.0, ``stoppedUP`` since). In any other one the data is being moved or checked, is missing or is in error.
+_SETTLED_STATES = frozenset({"uploading", "stalledUP", "queuedUP", "forcedUP", "pausedUP", "stoppedUP"})
+
+#: How far the clock of qBittorrent's host may be off from this one's.
+_CLOCK_TOLERANCE_SECONDS = 3600
+
+
+def unreliable(torrent: TorrentRecord, now: float) -> Optional[str]:
+    """Why the torrent list is no ground to judge ``torrent`` by its tracker's rule, or ``None``.
+
+    An incomplete torrent is left to :func:`judge`, which refuses it. A check reports a progress of its
+    own, so a torrent that is being checked is not taken for incomplete.
+    """
+
+    if torrent.progress < 1.0 and not torrent.state.startswith("checking"):
+        return None
+    if torrent.state not in _SETTLED_STATES:
+        return f"state {torrent.state!r} is not that of a finished torrent at rest"
+    # ``progress`` counts the selected files only; to its tracker, the torrent is still incomplete.
+    if torrent.size is None or torrent.size != torrent.total_size:
+        return f"selected size {torrent.size} is not the total size {torrent.total_size}"
+    added_at, completed_at, active_time = torrent.added_at, torrent.completed_at, torrent.active_time
+    latest = now + _CLOCK_TOLERANCE_SECONDS
+    if (
+        not all(map(_readable, (added_at, completed_at, active_time)))
+        or not 0 < added_at <= completed_at <= latest
+        # Active and seed time run on the clock of qBittorrent's host. Set forward while qBittorrent runs, as
+        # after a start with a dead clock battery, it adds years to both, for every torrent at once.
+        or active_time > latest - added_at
+    ):
+        return f"no usable times (added {added_at!r}, complete {completed_at!r}, active {active_time!r})"
+    return None
+
+
+def counted_seeding_time(torrent: TorrentRecord) -> Optional[float]:
+    """How much of ``torrent.seeding_time`` counts, for a complete torrent that is not :func:`unreliable`.
+
+    It can hold time from when only some of the files were selected, which the tracker did not credit.
+    Where the rest was selected while the torrent was complete so far, all of that lies between adding the
+    torrent and its completion, so that whole stretch is left out. A recheck can add time the torrent was
+    stopped, so no more counts than the time it was active.
+    """
+
+    if not _readable(torrent.seeding_time):
+        return torrent.seeding_time  # for the verdict to refuse, by its value
+    return max(0, min(torrent.seeding_time, torrent.active_time) - (torrent.completed_at - torrent.added_at))
