@@ -220,6 +220,6 @@ class DuplicateReportViewer:
     def render_not_found(*, nav: Optional[NavItems] = None) -> str:
         return _page(
             "Not found",
-            "<h1>404</h1><p>No such page. Try <a href=\"/\">the report</a>.</p>",
+            "<h1>404</h1><p>No such page. Try <a href=\"/duplicates\">the report</a>.</p>",
             nav=nav,
         )

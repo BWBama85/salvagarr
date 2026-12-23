@@ -23,7 +23,7 @@ from ..components import (
 from ..layout import BASE_NAV, NavEntry, NavItems, _ACTION_FOOTER, _READONLY_FOOTER, _page
 from . import actions as actions_page
 
-PATH = "/"
+PATH = "/duplicates"
 NAV = NavEntry("Duplicates", PATH)
 
 def _rescan_control(show_rescan: bool) -> str:
@@ -228,7 +228,7 @@ def _fragment_safe(value: str) -> str:
 
 def _copy_anchor_token(rating_key: object, part_id: object) -> str:
     """The stable, round-trip-safe token shared by a copy's report-row ``id`` and the
-    reclaim-result ``/#…`` link-back (#80/#87): ``copy-<rating_key>-<part_id>`` with
+    reclaim-result ``/duplicates#…`` link-back (#80/#87): ``copy-<rating_key>-<part_id>`` with
     each component :func:`_fragment_safe`-encoded. Because a literal ``-`` in a
     component is escaped, the two ``-`` in the template are unambiguous separators, so
     the token round-trips even for a ``rating_key`` carrying a space, ``#``, or other
@@ -239,8 +239,8 @@ def _copy_anchor_token(rating_key: object, part_id: object) -> str:
 
 def _result_target_cell(result: object) -> str:
     """The Target cell for a reclaim-result row: the ``rating_key:part_id`` id, linked
-    back to the exact report row it affected (#80) via the copy's stable ``/#copy-…``
-    anchor. An unaddressable target (missing key/part) renders as plain text so the
+    back to the exact report row it affected (#80) via the copy's stable
+    ``/duplicates#copy-…`` anchor. An unaddressable target (missing key/part) renders as plain text so the
     link never points at an anchor that cannot exist."""
 
     rating_key = getattr(result, "rating_key", "")
@@ -248,7 +248,7 @@ def _result_target_cell(result: object) -> str:
     label = f"{_esc(rating_key)}:{_esc(part_id)}"
     if not rating_key or not part_id:
         return f"<td>{label}</td>"
-    anchor = _esc("/#" + _copy_anchor_token(rating_key, part_id))
+    anchor = _esc(f"{PATH}#{_copy_anchor_token(rating_key, part_id)}")
     return f'<td><a href="{anchor}">{label}</a></td>'
 
 
@@ -258,7 +258,7 @@ def render_reclaim_result_html(
     """Render a reclaim outcome as an HTML result page (for the browser form).
 
     Each target links back to the exact report row it affected (#80); a same-origin
-    ``/#copy-…`` fragment that the report highlights via ``:target`` CSS, so the
+    ``/duplicates#copy-…`` fragment that the report highlights via ``:target`` CSS, so the
     operator lands on the copy they just acted on rather than a generic back-link."""
 
     rows: List[str] = []
@@ -289,7 +289,7 @@ def render_reclaim_result_html(
         )
     elif not response.message:
         body.append('<div class="empty">No targets were selected.</div>')
-    body.append('<p class="sub"><a href="/">&larr; Back to the report</a></p>')
+    body.append(f'<p class="sub"><a href="{PATH}">&larr; Back to the report</a></p>')
     return _page("Reclaim result", "".join(body), footer_note=_ACTION_FOOTER, nav=nav)
 
 
@@ -371,7 +371,7 @@ def render_reclaim_confirm_html(
         body.append('<h2>Excluded from this reclaim</h2>')
         body.append(_confirm_targets_table(refused))
 
-    body.append('<p class="sub"><a href="/">&larr; Cancel and go back to the report</a></p>')
+    body.append(f'<p class="sub"><a href="{PATH}">&larr; Cancel and go back to the report</a></p>')
     return _page("Confirm reclaim", "".join(body), footer_note=_ACTION_FOOTER, nav=nav)
 
 
@@ -432,7 +432,7 @@ def render_reclaim_notice_html(
     body = (
         f"<h1>{_esc(title)}</h1>"
         f'<div class="warn">{_esc(message)}</div>'
-        '<p class="sub"><a href="/">&larr; Back to the report</a></p>'
+        f'<p class="sub"><a href="{PATH}">&larr; Back to the report</a></p>'
     )
     return _page(title, body, footer_note=_ACTION_FOOTER, nav=nav)
 
@@ -580,7 +580,7 @@ def _copy_target(group: dict, copy: dict) -> Optional[tuple]:
 def _copy_anchor_id(group: dict, copy: dict) -> Optional[str]:
     """The stable HTML ``id`` for an addressable reclaimable copy row (#80),
     ``copy-<rating_key>-<part_id>``, or ``None`` when the copy is unaddressable.
-    A reclaim *result* row links back to ``/#<this id>`` so an operator lands on
+    A reclaim *result* row links back to ``/duplicates#<this id>`` so an operator lands on
     (and, via ``:target`` CSS, sees highlighted) the exact copy they acted on."""
 
     target = _copy_target(group, copy)

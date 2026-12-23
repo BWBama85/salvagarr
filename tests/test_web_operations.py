@@ -608,7 +608,7 @@ class CleanupTests(_Tmp):
             report=spy, cleanup_state=spy, extraction_ledger=spy, extraction_has_rows=has_rows, extract_enabled=False
         )
         with _serve(ops, report_auth=True) as base:
-            for path in ("/cleanup", "/api/cleanup", "/extraction", "/api/extraction", "/", "/actions"):
+            for path in ("/cleanup", "/api/cleanup", "/extraction", "/api/extraction", "/duplicates", "/actions"):
                 status, _, body = _fetch(base + path)
                 if not path.startswith("/api/"):
                     self.assertNotIn("/extraction", _nav_paths(body.decode("utf-8")), path)
@@ -673,7 +673,7 @@ class HealthApiTests(_Tmp):
         service = wa._service(wa._untracked_payload())
         with _serve(sources["operations"], viewer=sources["viewer"], reclaim_service=service, report_auth=True,
                     history_auth=True, allowed_hosts=("tower.local",)) as base:
-            for path in ("/", "/api/report", "/api/cleanup", "/api/extraction"):
+            for path in ("/duplicates", "/api/report", "/api/cleanup", "/api/extraction"):
                 self.assertEqual(_fetch(base + path)[0], 403, path)
             status, _, body = _fetch(base + "/api/health")
             named = _fetch(base + "/api/health", {"Host": "tower.local"})[0]

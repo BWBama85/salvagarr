@@ -277,8 +277,8 @@ class _Handler(BaseHTTPRequestHandler):
         return not self._history_auth_required or self._reclaim_credential_ok()
 
     def _report_view_authorized(self) -> bool:
-        """Whether the report read surface (``/`` + ``/index.html`` + ``/api/report``)
-        may be served (#85). Off by default (``True``, LAN-readable as before);
+        """Whether the report read surface (``/duplicates`` + ``/api/report``) may be
+        served (#85). Off by default (``True``, LAN-readable as before);
         independent of the history gate. When on, the request must present a valid
         reclaim credential — evaluated before the viewer reads the report provider, so
         an unauthorized request never triggers a report read."""
@@ -438,6 +438,9 @@ class _Handler(BaseHTTPRequestHandler):
     #: off: copied from the served route's ``Route.form_self``.
     _csp_form_self: bool = False
 
+    #: Where a redirect route sends the client: the ``Location`` of a GET/HEAD response.
+    _location: Optional[str] = None
+
     #: The request's query string, for the GET routes that read one (``/logs``).
     _query: str = ""
 
@@ -451,6 +454,7 @@ class _Handler(BaseHTTPRequestHandler):
         )
         self._csp_connect_self = False
         self._csp_form_self = False
+        self._location = None
         # Read here so a GET route can use it, but never allowed to fail: a malformed target
         # must still reach the Host gate and the path handling exactly as before.
         try:
@@ -685,8 +689,8 @@ class _Handler(BaseHTTPRequestHandler):
         ``WEB_ACTION_TOKEN`` under the same browser envelope as a reclaim (the Host gate
         already ran; here the Origin/Referer check and the body-size cap), and on success
         mints the ``ucc_session`` cookie and ``303``-redirects to the allow-listed ``next``
-        target so an operator can unlock even when ``/`` — the page they normally unlock
-        through — is itself gated. It NEVER reads the report provider: it authorizes *being
+        target so an operator can unlock even when the report — the page they normally
+        unlock through — is itself gated. It NEVER reads the report provider: it authorizes *being
         unlocked*, nothing else. A bad/missing token re-renders the locked page with an
         error and mints nothing; the token is never echoed into the response."""
 
@@ -787,7 +791,7 @@ class _Handler(BaseHTTPRequestHandler):
                 HTTPStatus.FORBIDDEN,
                 render_report_locked_html(
                     # The Regenerate button lives on the report, so unlocking returns
-                    # there (next=/) to retry; the browser is at /actions/rescan, so that
+                    # there (the default ``next``) to retry; the browser is at /actions/rescan, so that
                     # page stays marked current.
                     can_unlock=self._can_unlock(),
                     error=True,
@@ -813,7 +817,7 @@ class _Handler(BaseHTTPRequestHandler):
             '<p class="sub">This reclaim form must be submitted from the report '
             "page on this same server. If you reach the UI through a reverse "
             "proxy, set <code>WEB_ALLOWED_ORIGINS</code> to its external origin.</p>"
-            '<p class="sub"><a href="/">&larr; Back to the report</a></p>',
+            f'<p class="sub"><a href="{duplicates_page.PATH}">&larr; Back to the report</a></p>',
             footer_note=_ACTION_FOOTER,
             nav=self._nav(),
         )
@@ -952,6 +956,8 @@ class _Handler(BaseHTTPRequestHandler):
     def _respond(self, status: HTTPStatus, content_type: str, length: int) -> None:
         self.send_response(status)
         self._common_headers(length, content_type)
+        if self._location is not None:
+            self.send_header("Location", self._location)
         self.end_headers()
 
     def _common_headers(self, length: int, content_type: str) -> None:
@@ -1011,6 +1017,17 @@ def _html(page: str) -> tuple:
     # A log line or path can hold a filename decoded with surrogateescape; it renders as a
     # visible escape instead of failing the page.
     return HTTPStatus.OK, _HTML, page.encode("utf-8", errors="backslashreplace")
+
+
+def _moved_to(location: str, status: HTTPStatus) -> Callable[[_Handler, str], tuple]:
+    """A route that only names another one. It reads nothing, so it needs no gate: the page
+    it leads to has its own."""
+
+    def handle(handler: _Handler, path: str) -> tuple:
+        handler._location = location
+        return status, "text/plain; charset=utf-8", b""
+
+    return handle
 
 
 def _get_report_html(handler: _Handler, path: str) -> tuple:
@@ -1074,7 +1091,11 @@ def _get_logs_api(handler: _Handler, path: str) -> tuple:
 
 
 _GET_ROUTES: Tuple[Route, ...] = (
-    Route((duplicates_page.PATH, "/index.html"), _get_report_html, _GATE_REPORT, duplicates_page.NAV),
+    # Until the dashboard has its page, the home address leads to the report as it always did.
+    Route(("/",), _moved_to(duplicates_page.PATH, HTTPStatus.FOUND)),
+    # Bookmarks from when the report was the home page.
+    Route(("/index.html",), _moved_to(duplicates_page.PATH, HTTPStatus.MOVED_PERMANENTLY)),
+    Route((duplicates_page.PATH,), _get_report_html, _GATE_REPORT, duplicates_page.NAV),
     Route(("/api/report",), _get_report_api, _GATE_REPORT),
     Route((actions_page.PATH,), _get_actions_html, _GATE_HISTORY, actions_page.NAV),
     Route(("/api/actions",), _get_actions_api, _GATE_HISTORY),
@@ -1103,7 +1124,7 @@ _GET_ROUTE_INDEX = {path: route for route in _GET_ROUTES for path in route.paths
 
 
 def _page_path(path: str) -> Optional[str]:
-    """The nav path a request path belongs to (``/index.html`` → ``/``), or ``None``."""
+    """The nav path a request path belongs to (``/api/rescan`` → ``/actions/rescan``), or ``None``."""
 
     route = _GET_ROUTE_INDEX.get(path)
     return route.nav.path if route is not None and route.nav is not None else None
@@ -1160,9 +1181,9 @@ class DuplicateReportServer:
         # Off keeps the LAN-readable default; on requires the reclaim token/unlock
         # session and fails closed when neither can be presented (no service/token).
         self._httpd.web_action_history_auth = bool(history_auth)  # type: ignore[attr-defined]
-        # Opt-in auth for the report read surface ``/`` + ``/index.html`` + ``/api/report``
-        # (#85). Independent of the history gate; same fail-closed posture. The gated ``/``
-        # 403 page carries a no-JS unlock form so an operator can still mint the session.
+        # Opt-in auth for the report read surface ``/duplicates`` + ``/api/report`` (#85).
+        # Independent of the history gate; same fail-closed posture. The gated page's 403
+        # carries a no-JS unlock form so an operator can still mint the session.
         self._httpd.web_action_report_auth = bool(report_auth)  # type: ignore[attr-defined]
         # Opt-in inline reclaim-form enhancement script (#80), admitted only under a fresh
         # per-response CSP nonce; off keeps the strict no-script CSP.
@@ -1292,7 +1313,7 @@ def build_server(
             else "WEB_ACTION_TOKEN is not set",
         )
     # Same fail-closed lockout warning for the report gate (#85): with it on but no
-    # credential presentable, ``/`` + ``/api/report`` are denied to everyone AND the
+    # credential presentable, ``/duplicates`` + ``/api/report`` are denied to everyone AND the
     # 403 unlock form can never mint a session, so surface it loudly.
     if config.web_action_report_auth and not (actions_enabled and config.web_action_token):
         LOGGER.warning(

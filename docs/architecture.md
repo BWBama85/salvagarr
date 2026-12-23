@@ -134,7 +134,7 @@ names (`build_server`, `file_report_provider`, `DuplicateReportServer`, the rend
 The project's **first inbound listener** — every other surface is an outbound
 client. A stdlib `ThreadingHTTPServer` + `BaseHTTPRequestHandler` (no
 Flask/FastAPI, per the stdlib-only rule) that serves the on-disk
-`plex_duplicate_report_path` snapshot as a browsable HTML page (`/`) and a JSON
+`plex_duplicate_report_path` snapshot as a browsable HTML page (`/duplicates`) and a JSON
 API (`/api/report`), plus a `/healthz` liveness route, the health verdict
 (`/api/health`, ungated as `/healthz` is, since it names no path), and a read-only
 action-history view (`/actions` + `/api/actions`). The GET path is rigorously
@@ -155,10 +155,10 @@ by default but can be opt-in gated behind the reclaim credential with
 `WEB_ACTION_HISTORY_AUTH=true` (#82) — the handler runs `ReclaimService.authorized`
 (token or unlock session) *before* the provider touches SQLite, and fails closed when no
 token/service is available (denied to everyone, with a startup warning). The **report**
-surface (`/` + `/index.html` + `/api/report`) has the same opt-in gate under
+surface (`/duplicates` + `/api/report`) has the same opt-in gate under
 `WEB_ACTION_REPORT_AUTH=true` (#85), evaluated in the same `_resolve` choke point (so GET
 and HEAD share it) *before* the viewer reads the report provider, and independent of the
-history gate — set both to gate the whole read surface. Because `/` is the page a browser
+history gate — set both to gate the whole read surface. Because `/duplicates` is the page a browser
 unlocks through, gating it exposes a no-JS unlock entry point: the 403 page carries a bare
 token form posting to `POST /actions/unlock`, which validates the token via
 `ReclaimService.authorized` (never reading the report), mints the `ucc_session`, and
@@ -254,7 +254,7 @@ matching `Origin`/`Referer` (a cross-site form POST is refused even without
 `WEB_ALLOWED_ORIGINS` allow-list covers a TLS-terminating reverse proxy;
 independently, a `Host`-header allow-list (#67) refuses an unrecognized *hostname* on
 every route before it routes — the DNS-rebinding defense that scopes even the
-unauthenticated read surface (`/`, `/api/report`, `/actions`) — while always accepting
+unauthenticated read surface (`/duplicates`, `/api/report`, `/actions`) — while always accepting
 IP-literal/`localhost` hosts (config-free direct-LAN-by-IP) and the hostnames of
 `WEB_ALLOWED_HOSTS` + `WEB_ALLOWED_ORIGINS` (`X-Forwarded-*` is never trusted); targets
 are resolved only against a *fresh* server-side report snapshot

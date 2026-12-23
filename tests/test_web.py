@@ -146,7 +146,7 @@ def _get(url: str):
 class ReportViewerTests(unittest.TestCase):
     def test_renders_report_sections(self) -> None:
         with _serve(lambda: _payload()) as base:
-            status, headers, body = _get(base + "/")
+            status, headers, body = _get(base + "/duplicates")
             html = body.decode("utf-8")
 
         self.assertEqual(status, 200)
@@ -167,7 +167,7 @@ class ReportViewerTests(unittest.TestCase):
 
     def test_generated_at_stamp_shown(self) -> None:
         with _serve(lambda: _payload()) as base:
-            _, _, body = _get(base + "/")
+            _, _, body = _get(base + "/duplicates")
         # 1_720_000_000 -> 2024-07-03 ... UTC; assert the date + UTC label render.
         self.assertIn("2024-07-03", body.decode("utf-8"))
         self.assertIn("UTC", body.decode("utf-8"))
@@ -244,7 +244,7 @@ class ReportViewerTests(unittest.TestCase):
                 copy.pop("association", None)
                 copy.pop("arr_tracked", None)
         with _serve(lambda: payload) as base:
-            _, _, body = _get(base + "/")
+            _, _, body = _get(base + "/duplicates")
         self.assertIn("Not configured", body.decode("utf-8"))
 
     def test_arr_unknown_candidate_is_not_called_safe(self) -> None:
@@ -256,7 +256,7 @@ class ReportViewerTests(unittest.TestCase):
         payload["groups"][0]["copies"][1]["association"] = "unknown"
         payload["groups"][0]["copies"][1]["arr_tracked"] = None
         with _serve(lambda: payload) as base:
-            _, _, body = _get(base + "/")
+            _, _, body = _get(base + "/duplicates")
         html = body.decode("utf-8")
         self.assertIn("verify those before deleting", html)
         self.assertNotIn("not managed by Radarr/Sonarr", html)
@@ -282,7 +282,7 @@ class ReportViewerTests(unittest.TestCase):
             "copies": [redundant, keeper],  # deliberately NOT keeper-first
         }], arr_enabled=False)
         with _serve(lambda: payload) as base:
-            _, _, body = _get(base + "/")
+            _, _, body = _get(base + "/duplicates")
         html = body.decode("utf-8")
         self.assertIn("keep 4k", html)  # keeper resolution from the keeper field
         # the keeper file is not listed as a redundant copy in the reclaimable row
@@ -294,7 +294,7 @@ class ReportViewerTests(unittest.TestCase):
 class EmptyAndDegradedStateTests(unittest.TestCase):
     def test_no_report_is_empty_state_not_500(self) -> None:
         with _serve(lambda: None) as base:
-            status, _, body = _get(base + "/")
+            status, _, body = _get(base + "/duplicates")
             api_status, _, api_body = _get(base + "/api/report")
 
         self.assertEqual(status, 200)
@@ -307,7 +307,7 @@ class EmptyAndDegradedStateTests(unittest.TestCase):
     def test_zero_groups_renders_nothing_to_reclaim(self) -> None:
         payload = _payload(groups=[], totals={"duplicate_group_count": 0})
         with _serve(lambda: payload) as base:
-            status, _, body = _get(base + "/")
+            status, _, body = _get(base + "/duplicates")
         self.assertEqual(status, 200)
         self.assertIn("No duplicate media found", body.decode("utf-8"))
 
@@ -321,7 +321,7 @@ class EmptyAndDegradedStateTests(unittest.TestCase):
                 for part in copy["parts"]:
                     part.pop("part_id", None)
         with _serve(lambda: payload) as base:
-            status, _, body = _get(base + "/")
+            status, _, body = _get(base + "/duplicates")
         self.assertEqual(status, 200)
         self.assertIn("Stacked Movie", body.decode("utf-8"))
 
@@ -348,7 +348,7 @@ class EmptyAndDegradedStateTests(unittest.TestCase):
             path = Path(tmpdir) / "plex-duplicates.json"
             path.write_text('{"groups": [{"title": "half', encoding="utf-8")
             with _serve(file_report_provider(path)) as base:
-                status, _, body = _get(base + "/")
+                status, _, body = _get(base + "/duplicates")
         self.assertEqual(status, 200)
         self.assertIn("No report available", body.decode("utf-8"))
 
@@ -358,7 +358,7 @@ class EmptyAndDegradedStateTests(unittest.TestCase):
         # 500 — for both the HTML and JSON surfaces.
         for bad in ({"groups": ["oops"]}, {"groups": {"a": 1}}, {"groups": [{"copies": "x"}]}):
             with _serve(lambda bad=bad: bad) as base:
-                status, _, _ = _get(base + "/")
+                status, _, _ = _get(base + "/duplicates")
                 api_status, _, _ = _get(base + "/api/report")
             self.assertEqual(status, 200, bad)
             self.assertEqual(api_status, 200, bad)
@@ -367,7 +367,7 @@ class EmptyAndDegradedStateTests(unittest.TestCase):
         # A report whose shape makes the renderer raise (a group that is a string)
         # degrades to the empty-state page rather than dropping the connection.
         with _serve(lambda: {"groups": ["oops"]}) as base:
-            status, _, body = _get(base + "/")
+            status, _, body = _get(base + "/duplicates")
         self.assertEqual(status, 200)
         self.assertIn("No report available", body.decode("utf-8"))
 
@@ -376,7 +376,7 @@ class EmptyAndDegradedStateTests(unittest.TestCase):
             raise RuntimeError("disk on fire")
 
         with _serve(boom) as base:
-            status, _, body = _get(base + "/")
+            status, _, body = _get(base + "/duplicates")
             api_status, _, api_body = _get(base + "/api/report")
         self.assertEqual(status, 200)
         self.assertIn("No report available", body.decode("utf-8"))
@@ -404,7 +404,7 @@ class SecurityAndRoutingTests(unittest.TestCase):
         payload["groups"][0]["title"] = 'Evil <img src=x onerror="alert(1)">'
         payload["groups"][0]["copies"][1]["file"] = "/m/<b>bad</b>.mkv"
         with _serve(lambda: payload) as base:
-            _, _, body = _get(base + "/")
+            _, _, body = _get(base + "/duplicates")
         html = body.decode("utf-8")
 
         # no raw injection survives
@@ -419,13 +419,13 @@ class SecurityAndRoutingTests(unittest.TestCase):
         payload = _payload()
         payload["groups"][0]["title"] = "Amélie 日本語"
         with _serve(lambda: payload) as base:
-            _, headers, body = _get(base + "/")
+            _, headers, body = _get(base + "/duplicates")
         self.assertEqual(headers.get("Content-Type"), "text/html; charset=utf-8")
         self.assertIn("Amélie 日本語", body.decode("utf-8"))
 
     def test_security_headers_present(self) -> None:
         with _serve(lambda: _payload()) as base:
-            _, headers, _ = _get(base + "/")
+            _, headers, _ = _get(base + "/duplicates")
         self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")
         self.assertIn("default-src 'none'", headers.get("Content-Security-Policy", ""))
         self.assertEqual(headers.get("Referrer-Policy"), "no-referrer")
@@ -436,10 +436,16 @@ class SecurityAndRoutingTests(unittest.TestCase):
                 _get(base + "/secret")
         self.assertEqual(ctx.exception.code, 404)
 
+    def test_the_old_addresses_reach_the_report(self) -> None:
+        with _serve(lambda: _payload()) as base:
+            pages = {path: _get(base + path)[2] for path in ("/duplicates", "/index.html", "/")}
+        self.assertIn(b"Plex duplicate report", pages["/duplicates"])
+        self.assertEqual(set(pages.values()), {pages["/duplicates"]})
+
     def test_mutating_verbs_are_405(self) -> None:
         with _serve(lambda: _payload()) as base:
             for method in ("POST", "PUT", "DELETE", "PATCH"):
-                req = urllib.request.Request(base + "/", method=method, data=b"{}")
+                req = urllib.request.Request(base + "/duplicates", method=method, data=b"{}")
                 with self.assertRaises(urllib.error.HTTPError) as ctx:
                     urllib.request.urlopen(req, timeout=5)
                 self.assertEqual(ctx.exception.code, 405, method)
@@ -447,7 +453,7 @@ class SecurityAndRoutingTests(unittest.TestCase):
 
     def test_head_returns_headers_without_body(self) -> None:
         with _serve(lambda: _payload()) as base:
-            for path in ("/", "/healthz"):
+            for path in ("/duplicates", "/healthz"):
                 req = urllib.request.Request(base + path, method="HEAD")
                 with urllib.request.urlopen(req, timeout=5) as resp:
                     self.assertEqual(resp.status, 200, path)
@@ -463,7 +469,7 @@ class SecurityAndRoutingTests(unittest.TestCase):
     def test_concurrent_gets_all_succeed(self) -> None:
         with _serve(lambda: _payload()) as base:
             with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-                results = list(pool.map(lambda _: _get(base + "/")[0], range(24)))
+                results = list(pool.map(lambda _: _get(base + "/duplicates")[0], range(24)))
         self.assertTrue(all(status == 200 for status in results))
 
 
@@ -649,7 +655,7 @@ class HostHeaderHttpTests(unittest.TestCase):
     def test_ip_host_is_served(self) -> None:
         # urllib's default Host is 127.0.0.1:<port> (an IP literal) → served.
         with _serve_hosts(lambda: _payload()) as base:
-            status, _, body = _get(base + "/")
+            status, _, body = _get(base + "/duplicates")
         self.assertEqual(status, 200)
         self.assertIn(b"Plex duplicate report", body)
 
@@ -657,7 +663,7 @@ class HostHeaderHttpTests(unittest.TestCase):
         # The classic rebind: Origin AND Host are the same forged hostname, so the
         # origin check would pass — the Host allow-list is what refuses it.
         with _serve_hosts(lambda: _payload()) as base:
-            status, body = _get_host(base + "/", "evil.example")
+            status, body = _get_host(base + "/duplicates", "evil.example")
             self.assertEqual(status, 403)
             self.assertIn(b"host is not recognized", body)
             # The read APIs (which expose deleted paths) are refused the same way.
@@ -666,13 +672,13 @@ class HostHeaderHttpTests(unittest.TestCase):
 
     def test_head_with_bad_host_is_403_without_body(self) -> None:
         with _serve_hosts(lambda: _payload()) as base:
-            status, body = _get_host(base + "/", "evil.example", method="HEAD")
+            status, body = _get_host(base + "/duplicates", "evil.example", method="HEAD")
         self.assertEqual(status, 403)
         self.assertEqual(body, b"")
 
     def test_listed_hostname_is_served(self) -> None:
         with _serve_hosts(lambda: _payload(), allowed_hosts=("media.example",)) as base:
-            status, body = _get_host(base + "/", "media.example:8443")
+            status, body = _get_host(base + "/duplicates", "media.example:8443")
         self.assertEqual(status, 200)
         self.assertIn(b"Plex duplicate report", body)
 
@@ -680,7 +686,7 @@ class HostHeaderHttpTests(unittest.TestCase):
         # Only the real Host header is consulted; a spoofable X-Forwarded-* is ignored.
         with _serve_hosts(lambda: _payload()) as base:
             req = urllib.request.Request(
-                base + "/",
+                base + "/duplicates",
                 headers={"Host": "evil.example", "X-Forwarded-Host": "127.0.0.1"},
             )
             try:
@@ -693,7 +699,7 @@ class HostHeaderHttpTests(unittest.TestCase):
     def test_mutating_verb_with_bad_host_is_403_not_405(self) -> None:
         # The Host gate precedes the 405 for unsupported verbs on the read-only viewer.
         with _serve_hosts(lambda: _payload()) as base:
-            status, _ = _get_host(base + "/", "evil.example", method="DELETE")
+            status, _ = _get_host(base + "/duplicates", "evil.example", method="DELETE")
         self.assertEqual(status, 403)
 
 
@@ -790,13 +796,13 @@ class ActionHistoryViewerTests(unittest.TestCase):
 
     def test_report_page_links_to_history_when_wired(self) -> None:
         with _serve_with_history(_payload(), lambda: []) as base:
-            _, _, body = _get(base + "/")
+            _, _, body = _get(base + "/duplicates")
         self.assertIn('href="/actions"', body.decode("utf-8"))
 
     def test_report_page_has_no_history_link_without_provider(self) -> None:
         # The plain viewer (no action_history) does not advertise the history page.
         with _serve(lambda: _payload()) as base:
-            _, _, report_body = _get(base + "/")
+            _, _, report_body = _get(base + "/duplicates")
             api_status, _, api_body = _get(base + "/api/actions")
         self.assertNotIn('href="/actions"', report_body.decode("utf-8"))
         # And the routes still answer read-only, reporting unavailable.
@@ -872,7 +878,7 @@ class ConfirmPageRenderTests(unittest.TestCase):
         html = render_reclaim_notice_html("Reclaim refused", "invalid or missing action token")
         self.assertIn("Reclaim refused", html)
         self.assertIn("invalid or missing action token", html)
-        self.assertIn('href="/"', html)
+        self.assertIn('href="/duplicates"', html)
 
 
 class RenderPureFunctionTests(unittest.TestCase):
@@ -905,7 +911,7 @@ class RenderPureFunctionTests(unittest.TestCase):
         server.start_background()
         try:
             base = f"http://127.0.0.1:{server.port}"
-            status, _, body = _get(base + "/")
+            status, _, body = _get(base + "/duplicates")
         finally:
             server.shutdown()
         self.assertEqual(status, 200)

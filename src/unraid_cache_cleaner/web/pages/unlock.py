@@ -6,11 +6,12 @@ from typing import Optional
 
 from ..components import _esc
 from ..layout import NavItems, _ACTION_FOOTER, _READONLY_FOOTER, _page
+from .duplicates import PATH as REPORT_PATH
 
 #: The routes an ``/actions/unlock`` may redirect back to after minting a session.
 #: A closed allow-list (never the raw client value) so the ``next`` field can never
-#: become an open redirect — an unrecognized value falls back to the report root.
-_UNLOCK_NEXT_ALLOWED = ("/", "/actions", "/actions/rescan", "/cleanup", "/extraction", "/logs")
+#: become an open redirect — an unrecognized value falls back to ``/``.
+_UNLOCK_NEXT_ALLOWED = ("/", REPORT_PATH, "/actions", "/actions/rescan", "/cleanup", "/extraction", "/logs")
 
 
 def _unlock_next(raw: object) -> str:
@@ -68,13 +69,13 @@ def render_report_locked_html(
     error: bool = False,
     nav: Optional[NavItems] = None,
     active: Optional[str] = None,
-    next_path: str = "/",
+    next_path: str = REPORT_PATH,
 ) -> str:
     """The ``403`` for a gated report request from a browser (#85): the unlock entry
     point. Carries the no-JS token form so an operator can establish the ``ucc_session``
-    even though ``/`` — the page they normally unlock through — is itself gated."""
+    even though the report — the page they normally unlock through — is itself gated."""
 
-    is_report = next_path in ("/", "/actions/rescan")
+    is_report = next_path in (REPORT_PATH, "/actions/rescan")
     lead = (
         f"This {'report' if is_report else 'page'} is protected. Enter the <code>WEB_ACTION_TOKEN</code> "
         "to unlock this browser, or send it as an <code>X-Action-Token</code> header."
