@@ -466,10 +466,13 @@ class RetentionPass:
         if reason is not None:
             return _refusal(torrent, reason)
         seeding_time = torrent.seeding_time
-        announce_urls: Sequence[str] = ()  # not asked for: an incomplete torrent is refused in any case
-        if torrent.progress >= 1.0:
+        announce_urls: Sequence[str] = ()  # not asked for: without a progress of 1, it is refused in any case
+        if torrent.progress == 1.0:
             if sharer is not None:
                 return _refusal(torrent, f"shares data with {sharer.name} (hash {sharer.torrent_hash})")
+            for name, value in (("seeding_time", torrent.seeding_time), ("ratio", torrent.ratio)):
+                if not _readable(value):
+                    return _refusal(torrent, f"unreadable {name} ({value!r})")
             seeding_time = counted_seeding_time(torrent)
             try:
                 announce_urls = trackers(torrent.torrent_hash)

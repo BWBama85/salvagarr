@@ -539,6 +539,7 @@ class RetentionPassTests(unittest.TestCase):
             "none": "no usable announce list", "ratio": "unreadable ratio (None)",
             "timeless": "unreadable seeding_time (None)", "negative": "unreadable seeding_time (-1)",
             "partial": "selected size 1234 is not the total size 5678", "checked": "state 'checkingUP' is not",
+            "over": "unreadable progress (1.5)",
             # By the clock the pass was given: by today's, it can have been active for that long.
             "jumped": f"no usable times (added {ADDED}, complete {ADDED}, active {1001 * DAY})",
         }
@@ -548,7 +549,7 @@ class RetentionPassTests(unittest.TestCase):
             _torrent("unknown"), _torrent("none"), _torrent("ratio", ratio=None),
             _torrent("timeless", seeding_time=None), _torrent("negative", seeding_time=-1),
             _torrent("partial", total_size=5678), _torrent("checked", state="checkingUP", progress=0.4),
-            _torrent("jumped", active_time=1001 * DAY, ratio=9.0),
+            _torrent("over", progress=1.5), _torrent("jumped", active_time=1001 * DAY, ratio=9.0),
         )
         self.assertEqual((outcomes, errors), (dict.fromkeys(reasons, "refused"), []))
         for (name, reason), action, line in zip(reasons.items(), actions, logs):
@@ -556,9 +557,8 @@ class RetentionPassTests(unittest.TestCase):
                 self.assertIn(reason, action.message)
                 self.assertTrue(line.startswith("WARNING:") and name in line and reason in line, line)
         self.assertTrue(actions[0].message.endswith(f"(hash=id-stalled, seeding_time={522 * DAY}, ratio=9.0)"))
-        # An incomplete torrent, or one whose figures cannot be relied on, costs no call.
-        asked = ("unknown", "none", "ratio", "timeless", "negative")
-        self.assertEqual(client.calls, [("trackers", name) for name in asked])
+        # What anything but its trackers rules out costs no call.
+        self.assertEqual(client.calls, [("trackers", "unknown"), ("trackers", "none")])
 
     def test_only_the_seed_time_that_is_certain_counts_and_the_record_shows_both(self) -> None:
         needed = 6 * DAY + BUFFER
