@@ -436,11 +436,11 @@ class SecurityAndRoutingTests(unittest.TestCase):
                 _get(base + "/secret")
         self.assertEqual(ctx.exception.code, 404)
 
-    def test_the_old_addresses_reach_the_report(self) -> None:
+    def test_an_old_bookmark_reaches_the_report(self) -> None:
         with _serve(lambda: _payload()) as base:
-            pages = {path: _get(base + path)[2] for path in ("/duplicates", "/index.html", "/")}
-        self.assertIn(b"Plex duplicate report", pages["/duplicates"])
-        self.assertEqual(set(pages.values()), {pages["/duplicates"]})
+            report, bookmark = (_get(base + path)[2] for path in ("/duplicates", "/index.html"))
+        self.assertIn(b"Plex duplicate report", report)
+        self.assertEqual(bookmark, report)
 
     def test_mutating_verbs_are_405(self) -> None:
         with _serve(lambda: _payload()) as base:

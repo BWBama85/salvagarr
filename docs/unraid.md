@@ -120,16 +120,19 @@ A starter XML template is included at [contrib/unraid-cache-cleaner.xml](../cont
 - the correct host paths
 - any `EXCLUDED_GLOBS` needed to keep non-torrent files under the watch root
 
-## Web GUI (Plex duplicate report)
+<a id="web-gui-plex-duplicate-report"></a>
 
-The container can serve the Plex duplicate report as a web page (see the README's
+## Web GUI
+
+The container can serve a web UI: a dashboard, the Plex duplicate report, and pages for
+cleanup, extraction and logs (see the README's
 [Web GUI](../README.md#web-gui-for-the-duplicate-report) section). By default it is
-a **read-only** viewer — it displays an existing report and never scans or deletes.
+a **read-only** viewer — it displays what the other commands wrote and never scans or deletes.
 An opt-in action layer (below) can additionally reclaim duplicates from the browser.
 
 To reach it from this Unraid container:
 
-1. Generate a report first (it only *displays* one): run the `plex-duplicates`
+1. For the duplicate report, generate one first (the web UI only *displays* it): run the `plex-duplicates`
    subcommand — e.g. as a User Scripts cron, or by temporarily setting the
    container's command to `plex-duplicates` — with `PLEX_URL` + `PLEX_TOKEN` set.
    The report is written to `PLEX_DUPLICATE_REPORT_PATH` (default
@@ -141,9 +144,12 @@ To reach it from this Unraid container:
    - **Separate container:** add a second copy of this image with its
      **Post Arguments** / command set to `web`. Mount the same `/config` so it
      reads the report the first container wrote, and give it the same
-     `POLL_INTERVAL_SECONDS`: its health state judges the first container's last cycle.
+     `POLL_INTERVAL_SECONDS`, `ORPHAN_GRACE_SECONDS`, `MIN_FILE_AGE_SECONDS`,
+     `EXTRACT_ENABLED` and `EXTRACT_PROTECT_SECONDS`: it judges the first container's
+     last cycle, orphaned files and extractions by its own settings.
 3. The template maps host port → container `8080` (**WebUI Port**). Open the
-   container's WebUI, or `http://<unraid-ip>:<mapped-port>/`.
+   container's WebUI, or `http://<unraid-ip>:<mapped-port>/`. It opens on the
+   dashboard; the report is at `/duplicates`.
 
 The viewer has no user accounts — like qBittorrent/Plex/`*arr`, it assumes a
 trusted LAN. By default it is read-only, so there is no delete button to misfire.
@@ -174,8 +180,9 @@ section for the full contract. On Unraid specifically:
    report) lists what the UI removed, newest first. It is LAN-readable by default;
    set `WEB_ACTION_HISTORY_AUTH=true` to require your reclaim token/unlock session to
    view it (and `/api/actions`), since it exposes previously-deleted paths. To put the
-   **report** itself (`/duplicates` + `/api/report`) behind the same credential, set
-   `WEB_ACTION_REPORT_AUTH=true` — the gated page shows a token box to unlock in place;
+   **report** itself (`/duplicates` + `/api/report`), the dashboard and the cleanup,
+   extraction and logs pages behind the same credential, set
+   `WEB_ACTION_REPORT_AUTH=true` — each gated page shows a token box to unlock in place;
    enable both to gate the entire read surface.
 6. **Reverse proxy? Set the allowed origin.** The template binds `0.0.0.0`, so the
    reclaim *form* requires a same-origin request (a cross-site form POST is refused

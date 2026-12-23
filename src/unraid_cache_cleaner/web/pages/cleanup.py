@@ -16,7 +16,7 @@ NAV = NavEntry("Cleanup", PATH, lambda state: operations_of(state) is not None)
 def _duration(seconds: object) -> str:
     try:
         total = int(round(float(seconds)))  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return "?"
     if total < 0:
         return "-" + _duration(-total)

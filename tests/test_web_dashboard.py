@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -23,11 +24,14 @@ from unraid_cache_cleaner.web import (  # noqa: E402
     default_operations,
     file_report_provider,
 )
+from unraid_cache_cleaner.web.components import _fmt_bytes  # noqa: E402
 from unraid_cache_cleaner.web.dashboard import _ledger, dashboard_payload  # noqa: E402
 from unraid_cache_cleaner.web.operations import RunReportReader  # noqa: E402
+from unraid_cache_cleaner.web.pages.dashboard import render_dashboard_html  # noqa: E402
 
 import test_web_actions as wa  # noqa: E402
 import test_web_operations as wo  # noqa: E402
+import test_web_shell as ws  # noqa: E402
 
 NOW, GRACE, MIN_AGE = wo.NOW, wo.GRACE, wo.MIN_AGE
 GiB = 1024 ** 3
@@ -311,6 +315,309 @@ class DashboardApiTests(_Dashboard):
         for path, (status, headers, body) in refused.items():
             self.assertEqual((status, headers["Content-Type"]), (403, "application/json; charset=utf-8"), path)
             self.assertIn("requires authentication", json.loads(body)["message"])
+
+
+class DashboardPageTests(_Dashboard):
+    """#170: the page draws the payload, and says so where the payload has nothing."""
+
+    def page(self, base: str, headers: dict = {}) -> str:
+        status, _, body = wo._fetch(base + "/", headers)
+        self.assertEqual(status, 200)
+        return body.decode("utf-8")
+
+    def drawn(self, **changes: object) -> str:
+        """The page over this test's sources, with the given blocks of the payload changed."""
+
+        payload = self.payload()
+        for key, value in changes.items():
+            payload[key] = {**payload[key], **value} if isinstance(value, dict) else value
+        return render_dashboard_html(payload)
+
+    def duplicates(self, size: int) -> None:
+        """A duplicate report with this total, and without a date."""
+
+        self.plex.write_text(json.dumps({"totals": {"reclaimable_bytes": size}}))
+
+    @staticmethod
+    def tiles(html: str) -> list:
+        return re.findall(r'<a class="tile[^"]*" href="([^"]*)"><div class="n">([^<]*)</div><div class="l">([^<]*)</div></a>', html)
+
+    @staticmethod
+    def facts(html: str) -> dict:
+        """The health line: what it says, tags included, for each page it links to."""
+
+        facts = re.findall(r'<li><a href="(\S+)">\w+</a> (.*?)</li>', html)
+        return {href: re.sub("<[^>]+>", "", text) for href, text in facts}
+
+    def test_a_fresh_install_is_shown_the_way_and_not_a_wall_of_zeros(self) -> None:
+        with self.serve() as base:
+            html = self.page(base)
+        self.assertIn('"https://github.com/BWBama85/unraid-cache-cleaner#quick-start">Quick Start</a>', html)
+        self.assertEqual(self.tiles(html), [])
+        for absent in ("0 B", "Space ledger", "Recent activity", 'class="err"'):
+            self.assertNotIn(absent, html)
+
+    def test_the_three_figures_are_the_apis(self) -> None:
+        self.seed()
+        with self.serve() as base:
+            payload, html = self.get(base, "/api/dashboard"), self.page(base)
+        self.assertEqual(self.tiles(html), [
+            ("/duplicates", _fmt_bytes(payload["duplicates"]["reclaimable_bytes"]), "Reclaimable in the duplicate report"),
+            ("/cleanup", _fmt_bytes(payload["cleanup"]["eligible_bytes"]), "Eligible in 1 orphaned file(s)"),
+            ("/extraction", str(payload["extraction"]["pending_count"]), "Archive(s) deferred by the last cycle"),
+        ])
+        self.assertEqual([value for _, value, _ in self.tiles(html)], ["8.0 GiB", "2.0 GiB", "3"])
+
+    def test_a_figure_of_zero_is_shown_as_zero(self) -> None:
+        self.store()
+        self.write_run()
+        self.duplicates(0)
+        self.assertEqual([value for _, value, _ in self.tiles(self.drawn())], ["0 B", "0 B", "0"])
+
+    def test_the_ledger_draws_the_apis_shares_and_names_each_part(self) -> None:
+        self.seed()
+        with self.serve() as base:
+            segments, html = self.get(base, "/api/dashboard")["ledger"]["segments"], self.page(base)
+        bar = re.findall(r'<div class="(\w+)" style="width:([\d.]+)%"', html)
+        self.assertEqual([(key, float(share)) for key, share in bar], [(s["key"], s["percent"]) for s in segments])
+        legend = re.findall(
+            r'class="key (\w+)"></span><a href="([^"]+)">(\w+)</a><br><span class="sub">([^<]+)</span></td><td class="num">([^<]+)</td><td class="num">([^<]+)<', html
+        )
+        self.assertEqual(legend, [
+            ("waiting", "/cleanup", "Waiting", "Orphaned files whose grace period or minimum age has not passed", "6.0 GiB", "37.5%"),
+            ("eligible", "/cleanup", "Eligible", "Orphaned files that the next live cycle can delete", "2.0 GiB", "12.5%"),
+            ("reclaimable", "/duplicates", "Reclaimable", "Redundant copies in the duplicate report, never deleted on their own", "8.0 GiB", "50.0%"),
+        ])
+        self.assertNotIn("<script", html)
+        self.assertNotIn("<canvas", html)
+
+    def test_every_class_on_the_page_has_a_style(self) -> None:
+        self.seed()
+        html = self.drawn(dry_run=True, web_actions_dry_run=False)
+        style, main = html.split("<main>", 1)
+        used = {name for names in re.findall(r'class="([^"]+)"', main) for name in names.split()}
+        self.assertLess({"facts", "ledger", "key", "waiting", "eligible", "reclaimable", "tile", "warn"}, used)
+        # A rule of its own, and not only one for what stands inside it.
+        self.assertEqual({name for name in used if not re.search(rf"\.{name}(?![\w-])[^\s,{{]*\s*[,{{]", style)}, set())
+
+    def test_an_empty_part_is_named_but_not_drawn(self) -> None:
+        self.seed()
+        html = self.drawn(ledger=_ledger([("waiting", 0), ("eligible", 5), ("reclaimable", 0)]))
+        self.assertEqual(re.findall(r'<div class="(\w+)" style="width:([^"]+)"', html), [("eligible", "100.0%")])
+        self.assertEqual(html.count('<span class="key '), 3)
+
+    def test_a_ledger_without_bytes_says_what_was_scanned(self) -> None:
+        def a_cycle() -> None:
+            self.store()
+            self.write_run()
+
+        def an_action(name: str) -> None:
+            self.store().record_actions([_action("/data/old", name, "deleted", 1)], NOW)
+
+        scanned = "Scanned, and there is no space to give back."
+        no_database = "No usable state database, so orphaned files are not counted."
+        no_cycle = "No cleanup cycle recorded yet, so orphaned files are not counted."
+        no_report = "No usable duplicate report, so redundant copies are not counted."
+        for sources, sentences in (
+            ([a_cycle, lambda: self.duplicates(0)], [scanned]),
+            ([a_cycle], [scanned, no_report]),
+            ([lambda: self.duplicates(0)], [scanned, no_database]),
+            # The service creates the database before its first cycle ends, and `extract` without any cycle.
+            ([self.store, lambda: self.duplicates(0)], [scanned, no_cycle]),
+            ([lambda: self.extracted("/data/by-hand.rar")], ["Nothing scanned yet.", no_cycle, no_report]),
+            ([lambda: an_action("web-reclaim:radarr")], ["Nothing scanned yet.", no_cycle, no_report]),
+            # README has the owner of a retired cleaner move its last report away.
+            ([lambda: an_action("delete")], [scanned, no_report]),
+            ([self.write_run], [no_database, no_report]),
+        ):
+            with self.subTest(sentences):
+                self.setUp()  # a folder of its own for each
+                for source in sources:
+                    source()
+                self.assertIn(f'<h2>Space ledger</h2><div class="empty">{" ".join(sentences)}</div>', self.drawn())
+
+    def test_orphaned_files_are_not_counted_before_a_cycle_has_looked_for_them(self) -> None:
+        self.store()
+        self.duplicates(5)
+        html = self.drawn()
+        self.assertIn(("/cleanup", "—", "No cleanup cycle recorded yet"), self.tiles(html))
+        self.assertIn('orphaned files are not counted.</p><div class="ledger"', html)
+        self.assertEqual(re.findall(r'class="key (\w+)"', html), ["reclaimable"])
+        # An orphan on record was found by a cycle, whatever became of that cycle's report.
+        self.store().sync_candidates(_orphans(a=(7, 1)), NOW)
+        html = self.drawn()
+        self.assertIn(("/cleanup", "0 B", "Eligible in 0 orphaned file(s)"), self.tiles(html))
+        self.assertEqual(re.findall(r'class="key (\w+)"', html), ["waiting", "eligible", "reclaimable"])
+
+    def test_a_drawn_ledger_names_the_source_it_lacks(self) -> None:
+        self.seed()
+        self.assertIn('<h2>Space ledger</h2><div class="ledger"', self.drawn())
+        self.plex.write_text("{}")
+        self.assertIn('No usable duplicate report, so redundant copies are not counted.</p><div class="ledger"', self.drawn())
+
+    def test_the_notice_names_each_switch_and_what_it_means_for_deletes(self) -> None:
+        self.write_run()
+        sentences = (
+            "<code>DRY_RUN</code> was on in the last cleanup cycle, so it deleted nothing.",
+            "<code>WEB_ACTIONS_DRY_RUN</code> is on, so confirming a reclaim deletes nothing.",
+            "<code>DRY_RUN</code> was off in the last cleanup cycle, so its deletes were real.",
+            "<code>WEB_ACTIONS_DRY_RUN</code> is off, so a confirmed reclaim deletes the copies.",
+        )
+        for switches in ((True, True), (True, False), (False, True), (False, False), (None, None)):
+            with self.subTest(switches):
+                html = self.drawn(dry_run=switches[0], web_actions_dry_run=switches[1])
+                self.assertEqual(
+                    [sentence in html for sentence in sentences],
+                    [switch is state for state in (True, False) for switch in switches],
+                )
+                self.assertEqual('<div class="warn"><strong>Dry run.</strong>' in html, True in switches)
+                self.assertEqual("<strong>Live.</strong>" in html, False in switches)
+
+    def test_every_panel_links_to_its_page_and_says_when_its_source_is_missing(self) -> None:
+        self.last_run.write_text("{torn")  # no first run, and nothing else to read
+        with self.serve() as base:
+            html = self.page(base)
+        main = html.split("<main>", 1)[1]
+        self.assertLessEqual({"/cleanup", "/extraction", "/duplicates", "/actions"}, set(re.findall(r'href="([^"]*)"', main)))
+        self.assertEqual([(value, label) for _, value, label in self.tiles(html)], [
+            ("—", "No usable duplicate report"), ("—", "No usable state database"), ("—", "No usable run report"),
+        ])
+        self.assertEqual(self.facts(html), {
+            "/cleanup": "needs attention last run not usable", "/duplicates": "no data no usable report",
+            "/extraction": "no data state database not available",
+        })
+        self.assertIn("No action history is available.", main)
+        self.assertNotIn("0 B", main)
+
+    def test_extraction_that_is_off_is_not_a_missing_source(self) -> None:
+        self.seed()
+        off = self.tiles(self.drawn(extraction={"enabled": False, "pending_count": 0}))
+        self.assertIn(("/extraction", "—", "Extraction is off in this web process"), off)
+        # A web container that was not given the cleaner's setting still shows what the cleaner deferred.
+        self.assertIn(("/extraction", "3", "Archive(s) deferred by the last cycle"), self.tiles(self.drawn(extraction={"enabled": False})))
+
+    def test_an_old_report_is_aging_and_not_an_error(self) -> None:
+        self.seed()
+        for days, aging in ((6, False), (8, True)):
+            self.plex.write_text(json.dumps({"generated_at": NOW - days * 86400, "totals": {"reclaimable_bytes": 1}}))
+            html = self.drawn()
+            self.assertEqual(">aging</span>" in html, aging, days)
+            self.assertNotIn('class="err"', html)
+
+    def test_the_health_line_gives_each_source_its_own_state(self) -> None:
+        self.seed()
+        facts = {
+            "/cleanup": "ok last cycle finished 10s ago", "/duplicates": "ok report generated 1m 0s ago",
+            "/extraction": "2 failed and not extracted since",
+        }
+        self.assertEqual(self.facts(self.drawn()), facts)
+        report = json.loads(self.last_run.read_text())
+        for change, cleanup, *faults in (
+            ({"finished_at": NOW - 901}, "last cycle finished 15m 1s ago", "more than 3 poll intervals ago"),
+            ({"finished_at": NOW + 999}, "last cycle finished 2027-01-15 08:16:39 UTC", "dated in the future"),
+            ({"errors": ["/data/x: <boom>"]}, "last cycle finished 10s ago", "recorded errors"),
+            ({"finished_at": "?"}, "last run not usable", "does not have the shape"),
+            ({"finished_at": NOW - 901, "errors": ["x"]}, "last cycle finished 15m 1s ago", "3 poll intervals", "recorded errors"),
+        ):
+            with self.subTest(change):
+                self.last_run.write_text(json.dumps({**report, **change}))
+                html = self.drawn()
+                self.assertEqual(self.facts(html), {**facts, "/cleanup": f"needs attention {cleanup}"})
+                self.assertEqual(html.count('class="err"'), len(faults))
+                for fault in faults:
+                    self.assertIn(fault, html)
+                self.assertNotIn("boom", html)
+        self.plex.write_text(json.dumps({"generated_at": NOW, "errors": ["x"]}))
+        html = self.drawn()
+        self.assertEqual(self.facts(html)["/duplicates"], "needs attention report generated 0s ago")
+        self.assertIn("generated with errors", html)
+
+    def test_the_health_line_where_nothing_is_wrong_and_nothing_is_known(self) -> None:
+        self.duplicates(5)
+        facts = self.facts(self.drawn())
+        self.assertEqual((facts["/cleanup"], facts["/duplicates"]), ("no data no cycle recorded yet", "no data report without a date"))
+        for enabled, failed, said in ((False, None, "off in this web process"), (True, 0, "on no failed archive on record")):
+            html = self.drawn(health={"extraction": {"enabled": enabled, "failed_count": failed}})
+            self.assertEqual(self.facts(html)["/extraction"], said)
+
+    def test_a_run_report_that_cannot_be_read_is_a_fault(self) -> None:
+        self.last_run.mkdir()
+        self.assertIn("cannot read it", self.drawn())
+
+    def test_recent_activity_lists_the_apis_rows_and_escapes_them(self) -> None:
+        self.seed()
+        self.store().record_actions([
+            ActionRecord(Path("/m/<b>.mkv"), "web-reclaim:radarr", "error", 7 * GiB, ""),
+            ActionRecord(Path("/data/later.rar"), "extract", "deferred_incomplete", 0, "", observed_size=2048),
+        ], NOW - 5)
+        with self.serve() as base:
+            count, html = len(self.get(base, "/api/dashboard")["activity"]["rows"]), self.page(base)
+        rows = re.findall(
+            r'<tr><td title="([^"]+)">([^<]+)</td><td>([^<]+) <span class="tag (\w+)">([^<]+)</span><br>(.*?)</td><td class="num">([^<]+)<', html
+        )
+        self.assertEqual(len(rows), count)
+        self.assertEqual(rows[:3], [
+            ("2027-01-15 07:59:55 UTC", "5s ago", "extract", "unknown", "deferred incomplete", '<code class="path">/data/later.rar</code>', "2.0 KiB"),
+            ("2027-01-15 07:59:55 UTC", "5s ago", "reclaim (radarr)", "bad", "error", '<code class="path">/m/&lt;b&gt;.mkv</code>', "—"),
+            ("2027-01-15 07:59:50 UTC", "10s ago", "extract", "bad", "failed", '<code class="path">/data/f1.rar</code>', "—"),
+        ])
+        deleted = ("2027-01-15 07:59:40 UTC", "20s ago", "reclaim (radarr)", "keep", "deleted", '<code class="path">/m/20</code>', "1 B")
+        self.assertIn(deleted, rows)
+        self.assertIn("as of 2027-01-15 08:00:00 UTC", html)
+
+    def test_an_empty_history_names_the_kinds_of_action_it_is_about(self) -> None:
+        # Seeding retention's removals are listed on the cleanup page alone.
+        self.store().record_actions([_action("/data/torrent", "retention-remove", "removed", 5)], NOW)
+        self.write_run()
+        self.assertIn('<div class="empty">No orphan-cleanup, extraction or reclaim actions recorded yet.', self.drawn())
+        locked = self.drawn(activity={"history_locked": True})
+        self.assertIn('<div class="empty">No orphan-cleanup or extraction actions recorded yet.', locked)
+        self.assertIn("that history is locked", locked)
+
+    def test_a_locked_history_is_said_to_be_left_out(self) -> None:
+        self.seed()
+        service = wa._service(wa._untracked_payload())
+        with self.serve(reclaim_service=service, history_auth=True) as base:
+            locked, unlocked = self.page(base), self.page(base, AUTH)
+        self.assertEqual(("that history is locked" in locked, "reclaim (" in locked), (True, False))
+        self.assertIn("The newest orphan-cleanup and extraction actions.", locked)
+        self.assertEqual(("that history is locked" in unlocked, "reclaim (" in unlocked), (False, True))
+        self.assertIn("The newest orphan-cleanup, extraction and reclaim actions.", unlocked)
+
+    def test_a_damaged_row_costs_only_its_own_figure(self) -> None:
+        with self.store()._connection as connection:
+            connection.execute(
+                "INSERT INTO actions (path, action, status, size, message, occurred_at) VALUES ('/d/a', 'delete', 'deleted', 1, '', -9e999)"
+            )
+            for path in ("/d/b", "/d/c"):  # one such size still fits a float, and their sum does not
+                connection.execute("INSERT INTO candidates (path, size, mtime, first_seen, last_seen) VALUES (?, 1e308, 1, 1, 1)", (path,))
+        html = self.drawn()
+        self.assertIn(">? ago</td><td>delete ", html)
+        self.assertIn(("/cleanup", "?", "Eligible in 2 orphaned file(s)"), self.tiles(html))
+
+    def test_the_page_answers_as_the_other_pages_do(self) -> None:
+        self.seed()
+        for service in (None, wa._service(wa._untracked_payload())):
+            with self.subTest(actions=service is not None), self.serve(reclaim_service=service) as base:
+                home, report = (dict(wo._fetch(base + path)[1]) for path in ("/", "/duplicates"))
+                for headers in (home, report):
+                    headers.pop("Content-Length"), headers.pop("Date")
+                self.assertEqual(home, report)
+                self.assertIn("style-src 'unsafe-inline'", home["Content-Security-Policy"])  # for the ledger's widths
+                html = self.page(base)
+                self.assertEqual(ws._nav_links(html)[:2], [("/", ' aria-current="page"'), ("/duplicates", "")])
+                self.assertIn('<a href="/" aria-current="page">Dashboard</a>', html)
+
+    def test_the_report_gate_refuses_the_page_and_unlocks_back_to_it(self) -> None:
+        self.seed()
+        service = wa._service(wa._untracked_payload())
+        with self.serve(reclaim_service=service, report_auth=True) as base:
+            refused, report = (wo._fetch(base + path) for path in ("/", "/duplicates"))
+            self.assertEqual(wa._head_status(base + "/")[0], 403)
+            self.assertIn("Space ledger", self.page(base, AUTH))
+        self.assertEqual((refused[0], report[0]), (403, 403))
+        self.assertIn(b'name="next" value="/"', refused[2])
+        self.assertNotIn(b"Space ledger", refused[2])
 
 
 if __name__ == "__main__":

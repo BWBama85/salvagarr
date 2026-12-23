@@ -49,8 +49,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers.add_parser(
         "web",
-        help="Serve the read-only Plex duplicate report as a web page + JSON API "
-        "(reads the existing report; never scans or deletes).",
+        help="Serve the web UI: a dashboard, the existing Plex duplicate report, and pages for "
+        "cleanup, extraction and logs, each with a JSON API (read-only unless WEB_ENABLE_ACTIONS is true).",
     )
     subparsers.add_parser(
         "healthcheck",
@@ -161,7 +161,7 @@ def run_cleaner(config: Config, command: str) -> int:
             server.start_background()
             _log_web_mode(config, logger)
             logger.info(
-                "Plex duplicate report web UI listening on http://%s:%s (%s)",
+                "Web UI listening on http://%s:%s (%s)",
                 config.web_bind_address,
                 server.port,
                 "actions enabled" if config.web_actions_enabled else "read-only",
@@ -198,7 +198,7 @@ def run_web(config: Config) -> int:
         return 3
     _log_web_mode(config, logger)
     logger.info(
-        "Plex duplicate report web UI listening on http://%s:%s (%s; serves %s)",
+        "Web UI listening on http://%s:%s (%s; duplicate report %s)",
         config.web_bind_address,
         server.port,
         "actions enabled" if config.web_actions_enabled else "read-only",

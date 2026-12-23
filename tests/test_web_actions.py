@@ -2708,18 +2708,17 @@ class ReportAuthTests(unittest.TestCase):
         self.assertIn(b'action="/actions/unlock"', body)  # the no-JS unlock entry point
         self.assertFalse(prov.called)  # denied before the report provider is read
 
-    def test_the_old_addresses_only_name_the_new_one(self) -> None:
+    def test_the_old_address_only_names_the_new_one(self) -> None:
         # #169: a redirect tells nobody anything, so it asks for no credential and reads nothing.
         with _serve_report() as (base, _, prov):
-            for path, code in (("/", 302), ("/index.html", 301)):
-                for method in ("GET", "HEAD"):
-                    with self.subTest(path=path, method=method):
-                        with self.assertRaises(urllib.error.HTTPError) as caught:
-                            _NO_REDIRECT_OPENER.open(urllib.request.Request(base + path, method=method), timeout=5)
-                        with caught.exception as answer:
-                            self.assertEqual((answer.code, answer.read()), (code, b""))
-                            self.assertEqual(answer.headers.get("Location"), "/duplicates")
-                            self.assertEqual(answer.headers.get("Cache-Control"), "no-store")
+            for method in ("GET", "HEAD"):
+                with self.subTest(method=method):
+                    with self.assertRaises(urllib.error.HTTPError) as caught:
+                        _NO_REDIRECT_OPENER.open(urllib.request.Request(base + "/index.html", method=method), timeout=5)
+                    with caught.exception as answer:
+                        self.assertEqual((answer.code, answer.read()), (301, b""))
+                        self.assertEqual(answer.headers.get("Location"), "/duplicates")
+                        self.assertEqual(answer.headers.get("Cache-Control"), "no-store")
         self.assertFalse(prov.called)
 
     def test_index_html_alias_is_gated(self) -> None:

@@ -8,7 +8,7 @@
 - find and rank duplicate movie and TV files reported by Plex;
 - confirm duplicate content with optional partial or full hashing;
 - annotate copies with Radarr/Sonarr tracking state; and
-- serve the duplicate report in a web UI, with an optional, audited reclaim workflow.
+- serve a web UI: a dashboard, the duplicate report with an optional, audited reclaim workflow, and pages for cleanup, extraction and logs.
 
 The cleanup, extraction, reporting, and web features are independent; seeding retention runs only as part of the cleanup cycle. You can run only the qBittorrent cleaner, only the Plex report, or combine them in one container. Destructive features are disabled or dry-run-only by default.
 
@@ -25,7 +25,7 @@ Although the packaged image is designed for Unraid, the CLI also works on compat
 | Content-hash confirmation | `HASH_MODE=partial` or `full` with `plex-duplicates`; needs the media mounted (read-only is enough) and `WEB_MEDIA_PATH_MAP` | `HASH_MODE=off` | No (reads media only) |
 | Radarr/Sonarr association | `RADARR_URL`/`RADARR_API_KEY` and/or `SONARR_URL`/`SONARR_API_KEY` with `plex-duplicates` | Off until credentials are set | No |
 | Browser report regeneration | Web UI with `WEB_ENABLE_ACTIONS=true`, `WEB_ACTION_TOKEN`, and `PLEX_URL`/`PLEX_TOKEN` in the web process; present the token or an unlocked session | Off with actions | No (reads media without modifying it; writes the report, its lock sidecar and, when hashing and `HASH_CACHE` are both on, the hash cache) |
-| Duplicate-report web UI | `web`, or `WEB_ENABLED=true` with `service` | Viewer only | No |
+| Web UI | `web`, or `WEB_ENABLED=true` with `service` | Viewer only | No |
 | Browser/API duplicate reclaim | Web UI with `WEB_ENABLE_ACTIONS=true` | `WEB_ACTIONS_DRY_RUN=true` | Deletes only after actions and real deletes are both enabled; startup [recovery](#browser-and-api-reclaim) can rename a crash-staged file back to its original name even in dry-run |
 
 <a id="why-this-version-is-safer"></a>
@@ -163,7 +163,7 @@ The image entrypoint is `unraid-cache-cleaner`, and its default command is `serv
 | `scan` | Run one cleanup cycle, with extraction and seeding retention when they are enabled, and exit | Same settings as `service` |
 | `extract` | Run only the RAR extraction pass | `EXTRACT_ENABLED=true` and an explicit `WATCH_PATHS` |
 | `plex-duplicates` | Generate the read-only Plex JSON/table report | `PLEX_URL` and `PLEX_TOKEN` |
-| `web` | Serve the existing Plex report; actions are still controlled separately | Existing report for useful content; `WEB_ENABLE_ACTIONS` controls mutations |
+| `web` | Serve the web UI: a dashboard, the existing Plex report, and pages for cleanup, extraction and logs; actions are still controlled separately | What the other commands wrote, for useful content; `WEB_ENABLE_ACTIONS` controls mutations |
 | `healthcheck` | Print one line on [whether the cleaner is working](#health-check), and exit | None: it reads what the other commands wrote, contacts no service, and needs no web listener |
 
 Run `unraid-cache-cleaner --help` or `unraid-cache-cleaner <command> --help` for the built-in CLI reference. In a running container:
@@ -339,8 +339,8 @@ Configuration is environment-variable-only. The table lists the Python runtime d
 | `WEB_MEDIA_PATH_MAP` | empty | Comma-separated `plex_path:cleaner_path` pairs, e.g. `/media:/library` when Plex reports `/media/...` and this container mounts the same host share at `/library`. Used by hashing and required for filesystem reclaim; an unmapped path is refused |
 | `WEB_ALLOWED_ORIGINS` | empty | Comma-separated external origins allowed to submit browser mutations, e.g. `https://media.example.com`; normally needed behind a TLS-terminating reverse proxy. Empty uses the direct same-origin-vs-`Host` check |
 | `WEB_ALLOWED_HOSTS` | empty | Comma-separated hostnames accepted in the request `Host` header. IP literals and `localhost` are always accepted; add names such as `tower.local`. Hostnames in `WEB_ALLOWED_ORIGINS` are added automatically |
-| `WEB_ACTION_HISTORY_AUTH` | `false` | Require the reclaim credential to view `/actions` and `/api/actions`, which expose previously deleted paths and sizes, and the [Logs page](#operations-pages-cleanup-extraction-logs) `/logs` and `/api/logs`, whose reclaim and staging-sweep lines name the same paths. Without the credential `/api/dashboard` leaves the reclaim actions out. The API accepts the token header or unlock cookie; the HTML view uses the cookie. Requires actions plus a configured token or fails closed. Independent of report auth |
-| `WEB_ACTION_REPORT_AUTH` | `false` | Require the reclaim credential to view `/duplicates` and `/api/report`, which expose media paths and sizes, and the [operations pages](#operations-pages-cleanup-extraction-logs) `/cleanup`, `/extraction`, `/logs` and their `/api/*` twins, and `/api/dashboard`, which expose download paths and log lines, and with seeding retention also torrent and tracker names. The API accepts the token header or unlock cookie; the HTML view uses the cookie and offers a no-JavaScript unlock form. Requires actions plus a configured token or fails closed. Independent of history auth |
+| `WEB_ACTION_HISTORY_AUTH` | `false` | Require the reclaim credential to view `/actions` and `/api/actions`, which expose previously deleted paths and sizes, and the [Logs page](#operations-pages-cleanup-extraction-logs) `/logs` and `/api/logs`, whose reclaim and staging-sweep lines name the same paths. Without the credential the dashboard (`/`, `/api/dashboard`) leaves the reclaim actions out. The API accepts the token header or unlock cookie; the HTML view uses the cookie. Requires actions plus a configured token or fails closed. Independent of report auth |
+| `WEB_ACTION_REPORT_AUTH` | `false` | Require the reclaim credential to view `/duplicates` and `/api/report`, which expose media paths and sizes, and the [operations pages](#operations-pages-cleanup-extraction-logs) `/cleanup`, `/extraction`, `/logs` and their `/api/*` twins, and the dashboard (`/`, `/api/dashboard`), which expose download paths and log lines, and with seeding retention also torrent and tracker names. The API accepts the token header or unlock cookie; the HTML view uses the cookie and offers a no-JavaScript unlock form. Requires actions plus a configured token or fails closed. Independent of history auth |
 | `WEB_LOG_BUFFER_LINES` | `2000` | Lines of this process's log the web [Logs page](#operations-pages-cleanup-extraction-logs) keeps in memory: records at `LOG_LEVEL` but never below INFO (DEBUG is never kept). `0` disables the buffer and hides the page; values above `50000` are capped. Only the `web` command and `service` with `WEB_ENABLED=true` keep a buffer |
 | `WEB_ACTION_INLINE_SCRIPT` | `false` | Enable nonce-authorized progressive enhancements: select-all/live totals and live rescan-status polling. All flows retain a no-JavaScript fallback |
 
@@ -523,9 +523,9 @@ Hashing is skipped with a warning, and the report stays size-only, only when the
 
 ### Web GUI
 
-The `web` command serves the current JSON snapshot as HTML and JSON. A normal page load only reads local files/state; it never contacts Plex, qBittorrent, Radarr, or Sonarr. The separately authorized regeneration action described below can contact Plex from a POST request.
+The `web` command serves a dashboard, the current report snapshot, and pages for cleanup, extraction and logs, as HTML and JSON. A normal page load only reads local files/state; it never contacts Plex, qBittorrent, Radarr, or Sonarr. The separately authorized regeneration action described below can contact Plex from a POST request.
 
-Generate a report first, then start the listener:
+For the duplicate report, generate one first, then start the listener:
 
 ```bash
 unraid-cache-cleaner plex-duplicates --json-only
@@ -536,14 +536,24 @@ The application default is `127.0.0.1:8080`. The included Unraid template and `.
 
 Alternatively, set `WEB_ENABLED=true` and the long-running `service` command starts the web server on a background thread. A web bind failure is logged but does not stop cleanup. The standalone `web` command ignores `WEB_ENABLED` and always starts the listener.
 
-Every page shares one shell: a sidebar (a top bar on narrow screens) linking the pages this server actually serves — **Duplicates** always, **History** when the audit store is wired, **Regeneration** when the browser rescan is available, **Cleanup** always, **Extraction** when `EXTRACT_ENABLED=true` or its ledger still holds rows, and **Logs** when the log buffer is on. Sizes render in the largest binary unit that fits (whole bytes below 1 KiB, then `KiB`/`MiB`/`GiB`/`TiB` with one decimal), so a 52,428,800-byte reclaim reads `50.0 MiB`, not `0.0 GiB`; the JSON API always carries raw byte counts. The report leads with at most three headline tiles (reclaimable first) and collapses the content-hash counters into one line.
+Every page shares one shell: a sidebar (a top bar on narrow screens) linking the pages this server actually serves — **Dashboard** and **Duplicates** always, **History** when the audit store is wired, **Regeneration** when the browser rescan is available, **Cleanup** always, **Extraction** when `EXTRACT_ENABLED=true` or its ledger still holds rows, and **Logs** when the log buffer is on. Sizes render in the largest binary unit that fits (whole bytes below 1 KiB, then `KiB`/`MiB`/`GiB`/`TiB` with one decimal), so a 52,428,800-byte reclaim reads `50.0 MiB`, not `0.0 GiB`; the JSON API always carries raw byte counts. The report leads with at most three headline tiles (reclaimable first) and collapses the content-hash counters into one line.
+
+The address itself, `/`, opens the **dashboard**. It draws what `/api/dashboard` returns:
+
+- whether the last cleanup cycle and browser reclaims delete for real, or which of the two dry-run switches is on;
+- one line on health: when the last cleanup cycle finished, how old the duplicate report is (tagged **aging** after seven days, which is not a fault), and how many archives failed and were not extracted since. Each fault of the [health verdict](#health-check) adds a sentence on what is wrong;
+- three figures: the space the duplicate report lists as reclaimable, the orphaned files that are eligible now, and the archives the last cycle deferred;
+- the **space ledger**: one bar with the sizes of the orphaned files whose timers still run, of the eligible ones, and of the copies the duplicate report lists as reclaimable;
+- the ten newest orphan-cleanup, extraction and reclaim actions.
+
+Each part but the first links to its page. A source that cannot be read is named instead of shown as zero, orphaned files are not counted before a cleanup cycle has looked for them, and a fresh install gets a pointer to the [Quick Start](#quick-start-on-unraid) until something has been recorded. The dashboard deletes nothing and does not refresh itself.
 
 Core routes are:
 
 | Route | Methods | Purpose |
 | --- | --- | --- |
+| `/` | GET, HEAD | The dashboard |
 | `/duplicates` | GET, HEAD | HTML duplicate report |
-| `/` | GET, HEAD | Redirects to `/duplicates` (`302`) |
 | `/index.html` | GET, HEAD | Redirects to `/duplicates` (`301`), for bookmarks from when the report was the home page |
 | `/api/report` | GET, HEAD | `{available, report}` JSON snapshot |
 | `/api/dashboard` | GET, HEAD | One JSON overview: the [health](#health-check) verdict, whether the last cleanup cycle was a dry run and whether browser reclaims are, the space that is reclaimable, eligible or still waiting, how many archives the last cycle deferred, and the ten newest orphan-cleanup, extraction and reclaim actions |
@@ -559,7 +569,7 @@ Core routes are:
 | `/actions/unlock` | POST | Mint a browser unlock session for gated read views |
 | `/actions/rescan`, `/api/rescan` | GET, HEAD, POST | Regeneration status or authorized trigger |
 
-Mutation routes are unavailable unless the action layer is enabled: with actions off, `POST /api/reclaim` and the other mutation routes return `405`. `POST /api/rescan` returns `202` (started), `409` (already running), `403` (rejected token), or `503` when actions are enabled but the web process has no Plex credentials; `POST /api/reclaim` refuses a missing or wrong token. Regeneration routes additionally require Plex credentials. A missing or not-yet-generated report, invalid JSON, or JSON that is not an object renders an empty state rather than causing a server error; a report file that is not valid UTF-8 can still produce a `500`.
+Mutation routes are unavailable unless the action layer is enabled: with actions off, `POST /api/reclaim` and the other mutation routes return `405`. `POST /api/rescan` returns `202` (started), `409` (already running), `403` (rejected token), or `503` when actions are enabled but the web process has no Plex credentials; `POST /api/reclaim` refuses a missing or wrong token. Regeneration routes additionally require Plex credentials. A report that is missing, not yet generated, not valid UTF-8 or JSON, or not a JSON object renders an empty state rather than causing a server error.
 
 `/healthz` proves only that the optional HTTP listener is answering. It does not prove qBittorrent connectivity, successful cleanup cycles, or report freshness. Whether cycles succeed is what the container's health state shows, and `/api/health` also tells when the Plex report was generated: see [Health check](#health-check).
 
@@ -629,7 +639,7 @@ The built-in server has no native TLS, multi-user accounts, or password database
 - With `WEB_ALLOWED_ORIGINS` empty, that origin must be the request's own direct HTTP origin. A non-empty `WEB_ALLOWED_ORIGINS` replaces that comparison: every listed origin is trusted for browser mutations (still subject to the credential and Host checks), whichever host the request was addressed to. Behind a TLS-terminating reverse proxy, add the external origin such as `https://media.example.com`.
 - `X-Forwarded-*` headers are not trusted for Host/origin decisions.
 - Service clients refuse redirects to another host, so qBittorrent cookies, Plex tokens, and Radarr/Sonarr API keys stay on the configured host. HTTPS is enforced through a redirect chain only when the configured base URL is `https://`: with an `http://` base, a same-host chain may move between HTTP and HTTPS. Configure HTTPS base URLs where the service supports them. A redirected POST is refused as well, because following it would turn it into a GET, so `QBITTORRENT_URL` must be the address that answers and not one that redirects. `HTTP_MAX_ATTEMPTS` retries only GET/HEAD reads, never a qBittorrent POST or a Radarr/Sonarr DELETE. When qBittorrent refuses any call but the login with a `403`, as it does once the session has expired, the client logs in again and sends that call once more.
-- Report and action-history views expose absolute media paths and sizes, and the operations pages expose download paths and log lines, and with seeding retention also torrent names, rule names, and the announce hosts no rule lists. They are LAN-readable by default; `WEB_ACTION_REPORT_AUTH=true` gates the report, the operations pages and `/api/dashboard`, and `WEB_ACTION_HISTORY_AUTH=true` gates the history and the Logs page, behind the reclaim credential.
+- Report and action-history views expose absolute media paths and sizes, and the operations pages expose download paths and log lines, and with seeding retention also torrent names, rule names, and the announce hosts no rule lists. They are LAN-readable by default; `WEB_ACTION_REPORT_AUTH=true` gates the dashboard, the report and the operations pages, and `WEB_ACTION_HISTORY_AUTH=true` gates the history and the Logs page, behind the reclaim credential.
 - The read-view auth switches fail closed when actions or the token are missing: the gated views return `403` to everyone, and the server logs a startup warning naming the misconfiguration, so check the log when a report or history view is unexpectedly locked. `/healthz` and `/api/health` remain unauthenticated but are still subject to the Host allow-list; `/api/health` tells when the last cycle and the Plex report finished and how many errors each recorded, whether extraction is on, and how many extractions failed.
 
 `WEB_ACTION_INLINE_SCRIPT=true` adds nonce-authorized progressive enhancement: select-all/live totals on the reclaim form, which makes no `fetch` or XHR requests, and live regeneration-status polling. Only the in-flight regeneration status page gains a scoped `connect-src 'self'` so its poll can `fetch`; every other page keeps the strict policy. All browser flows continue to work without JavaScript.
@@ -666,7 +676,7 @@ Three read-only pages cover the cleaner itself. None of them deletes, extracts, 
 - **Extraction** (`/extraction`, `/api/extraction`): every archive with its status (extracted, claimed, claim expired, deferred, failed), its claimed and extracted times, size, a **future mtime** flag, and the latest outcome the service recorded with its time and detail message, plus each recorded extracted file and when its protection ends (`EXTRACT_PROTECT_SECONDS` after creation; see [RAR extraction](#rar-extraction) for when protection ends early). The ledger only records claims and completed extractions, so deferred and failed archives come from the outcome the `service` loop last recorded for them. An archive the ledger holds keeps the ledger's status; a deferral or failure recorded after its row (a new download reusing the path, or a dry run's check) is tagged **newer** beside it; the one-shot `extract` command records none. The claim token is never shown. With `EXTRACT_ENABLED=false` the page is hidden from the navigation unless the ledger still holds rows.
 - **Logs** (`/logs`, `/api/logs`): this process's recent log lines, newest first, filtered by level and logger-name prefix with a plain GET form. The buffer (`WEB_LOG_BUFFER_LINES`, default 2000) keeps records at `LOG_LEVEL` but never below INFO. It holds only this process's records since it started: the single-container setup (`service` with `WEB_ENABLED=true`) shows everything, a standalone `web` container shows only its own lines, and a restart empties it. The configured credentials (`QBITTORRENT_PASSWORD`, `PLEX_TOKEN`, `RADARR_API_KEY`, `SONARR_API_KEY`, `WEB_ACTION_TOKEN`) are replaced with `[redacted]` before a line is kept, including inside exception text. `docker logs` remains the durable source.
 
-Cleanup and Extraction compute their timers from the web process's own `ORPHAN_GRACE_SECONDS`, `MIN_FILE_AGE_SECONDS` and `EXTRACT_PROTECT_SECONDS`, and each page shows the values it used. In the single-container setup those are the cleaner's; a standalone `web` container must be given the same values as the cleaner, or its eligibility and protection times will not match what the cleaner does. Give it the cleaner's `EXTRACT_ENABLED` too: the Extraction page's banner and its navigation entry follow the web process's own setting. Cleanup and Extraction read the state database through a `mode=ro`, query-only connection that never creates the database or writes a row (SQLite may still create its `-wal`/`-shm` sidecars next to it); a missing database renders an empty state, never a `500`. `WEB_ACTION_REPORT_AUTH=true` gates all three pages together with the report, and `WEB_ACTION_HISTORY_AUTH=true` also gates the Logs page (JSON `403` for the `/api/*` routes, the unlock form for the pages).
+Cleanup and Extraction compute their timers from the web process's own `ORPHAN_GRACE_SECONDS`, `MIN_FILE_AGE_SECONDS` and `EXTRACT_PROTECT_SECONDS`, each page shows the values it used, and the dashboard's waiting and eligible figures follow the same timers. In the single-container setup those are the cleaner's; a standalone `web` container must be given the same values as the cleaner, or its eligibility and protection times will not match what the cleaner does. Give it the cleaner's `EXTRACT_ENABLED` too: the Extraction page's banner, its navigation entry and what the dashboard says about extraction follow the web process's own setting. Cleanup and Extraction read the state database through a `mode=ro`, query-only connection that never creates the database or writes a row (SQLite may still create its `-wal`/`-shm` sidecars next to it); a missing database renders an empty state, never a `500`. `WEB_ACTION_REPORT_AUTH=true` gates all three pages together with the report, and `WEB_ACTION_HISTORY_AUTH=true` also gates the Logs page (JSON `403` for the `/api/*` routes, the unlock form for the pages).
 
 ## RAR Extraction
 
@@ -785,7 +795,7 @@ If it cannot be told where one torrent's data is, any other torrent could share 
 
 Each decision is a `retention-remove` row with the torrent's content path and size, and a message with its name, the rule and the condition that was met or the reason for the refusal, its hash, qBittorrent's seed time in seconds with `counted`, the part of it that counts, where that is less, and its ratio. A `refused` row can lack `counted` although less counts, as with shared data, so its seed time does not show that the rule is met. A torrent that has not met its rule yet gets no row, only a place in the count.
 
-- `last-run.json` holds the last cycle's rows, and the [Cleanup page](#operations-pages-cleanup-extraction-logs) lists them among the last run's actions. They are not in that page's **Recent actions** or those of `/api/dashboard`, and not on `/actions`, which is the audit of web reclaims. The report's eligible count covers orphan files only.
+- `last-run.json` holds the last cycle's rows, and the [Cleanup page](#operations-pages-cleanup-extraction-logs) lists them among the last run's actions. They are not in that page's **Recent actions** or those of the dashboard, and not on `/actions`, which is the audit of web reclaims. The report's eligible count covers orphan files only.
 - The `actions` table in the state database keeps every cycle's rows. A torrent that stays refused, or would be removed in dry-run mode, adds a row in every cycle, up to 288 a day at the default interval, and nothing prunes the table. If the rows cannot be written there, the report still has them, and its `errors` says that they are missing from the table. The rows are written once the pass has ended: if the container is stopped during a pass, or the report cannot be written either (a full `/config`), look for the `Retention removed` lines in the log.
 - At the default `LOG_LEVEL` the log has a line for each decision (a `WARNING` for a refusal) and one `Retention pass` line with the counts.
 
@@ -847,7 +857,7 @@ The `--network media` examples assume qBittorrent is on the same user-defined Do
 
 To expose the optional web UI from `service`, set `WEB_ENABLED=true` in the env file (`.env.example` ships it `false`), add `-p 8090:8080`, and keep `WEB_BIND_ADDRESS=0.0.0.0`. Here `8090` is an arbitrary unused host port and `8080` must match `WEB_PORT` inside the container. Dockerfile `EXPOSE` metadata does not publish the port on its own.
 
-To run only the read-only report viewer, with no qBittorrent credentials or downloads mount, serve an existing report from `/config` with the `web` command:
+To run only the web UI, read-only and with no qBittorrent credentials or downloads mount, serve what is in `/config` with the `web` command:
 
 ```bash
 docker run --rm -p 8080:8080 \
@@ -947,7 +957,7 @@ The optional `/healthz` route only checks HTTP-listener liveness. It does not va
 | Candidates exist but eligible count is zero | Wait for both `ORPHAN_GRACE_SECONDS` and `MIN_FILE_AGE_SECONDS`; the first observation starts the grace clock |
 | Web request by hostname returns 403 | Add the hostname, without a scheme, to `WEB_ALLOWED_HOSTS`; direct IP and localhost are accepted automatically |
 | Reverse-proxied browser POST returns 403 | Add the external `https://host[:port]` origin to `WEB_ALLOWED_ORIGINS` |
-| Viewer is empty or stale | Run/schedule `plex-duplicates`; page GETs do not regenerate reports |
+| The duplicate report in the web UI is empty or stale | Run/schedule `plex-duplicates`; page GETs do not regenerate reports |
 | Regenerate button is absent, or `POST /api/rescan` returns `503` | Enable actions and provide the web process with `PLEX_URL` and `PLEX_TOKEN` |
 | Hashing is skipped or shows `unhashable` | Verify the exact Plex-path-to-cleaner-path map, media mount, read permission, current file size, regular-file type, and stacked layout |
 | Extraction remains deferred | Check archive age, first volume, integrity, and—in integrated mode—qBittorrent completion state |

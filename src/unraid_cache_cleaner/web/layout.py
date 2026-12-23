@@ -46,8 +46,8 @@ def visible_nav(entries: Sequence[NavEntry], state: NavState) -> Tuple[Tuple[str
 
 
 #: The nav a renderer falls back to when called without one (pure-function callers
-#: and tests): only the always-present report page.
-BASE_NAV: Tuple[Tuple[str, str], ...] = (("Duplicates", "/duplicates"),)
+#: and tests): only the always-present pages.
+BASE_NAV: Tuple[Tuple[str, str], ...] = (("Dashboard", "/"), ("Duplicates", "/duplicates"))
 
 BRAND = "unraid-cache-cleaner"
 
@@ -55,11 +55,14 @@ _STYLE = """
 :root { color-scheme: dark light;
   --bg: #12161c; --panel: #1a2028; --raise: #212934; --line: #2a333f;
   --ink: #e8edf2; --muted: #8b98a5; --accent: #e8a33d; --accent-ink: #12161c;
-  --ok: #4caf7d; --bad: #d16057; --hl: rgba(232,163,61,.16); }
+  --ok: #4caf7d; --bad: #d16057; --hl: rgba(232,163,61,.16);
+  /* The ledger's two neutrals; its third part is the accent. */
+  --waiting: #64748a; --eligible: #aab9c8; }
 @media (prefers-color-scheme: light) {
   :root { --bg: #f4f5f7; --panel: #ffffff; --raise: #eef1f4; --line: #dde2e8;
     --ink: #1a2028; --muted: #5d6975; --accent: #a8691a; --accent-ink: #ffffff;
-    --ok: #2f8a5b; --bad: #b8443b; --hl: rgba(168,105,26,.14); }
+    --ok: #2f8a5b; --bad: #b8443b; --hl: rgba(168,105,26,.14);
+    --waiting: #7f8d9b; --eligible: #3f4d5a; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
@@ -89,6 +92,16 @@ body, .num, td.num, .tile .n { font-variant-numeric: tabular-nums; }
 .tile .n { font-size: 1.3rem; font-weight: 600; }
 .tile .l { color: var(--muted); font-size: .85rem; }
 .tile.primary .n { font-size: 2.4rem; font-weight: 300; line-height: 1.15; color: var(--accent); }
+a.tile { color: inherit; text-decoration: none; }
+a.tile:hover { background: var(--raise); }
+.facts { list-style: none; display: flex; flex-wrap: wrap; gap: .35rem 1.75rem; margin: 1rem 0; padding: 0;
+  color: var(--muted); font-size: .9rem; }
+.ledger { display: flex; gap: 2px; height: 1rem; margin: .75rem 0; border-radius: 4px; overflow: hidden; }
+.ledger div { min-width: 2px; }
+.key { display: inline-block; width: .7rem; height: .7rem; margin-right: .5rem; border-radius: 2px; }
+.waiting { background: var(--waiting); }
+.eligible { background: var(--eligible); }
+.reclaimable { background: var(--accent); }
 .statline, .diag { color: var(--muted); font-size: .85rem; margin: .25rem 0; }
 .statline .num, .diag .num { color: var(--ink); }
 table { width: 100%; border-collapse: collapse; background: var(--panel);
@@ -145,7 +158,7 @@ footer { margin: 2rem 0 0; color: var(--muted); font-size: .8rem; }
 }
 """
 
-_READONLY_FOOTER = "read-only Plex duplicate viewer &middot; this page never deletes anything."
+_READONLY_FOOTER = "read-only view &middot; this page never deletes anything."
 _ACTION_FOOTER = (
     "action layer enabled &middot; deletes are gated by WEB_ACTION_TOKEN and "
     "WEB_ACTIONS_DRY_RUN."

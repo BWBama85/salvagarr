@@ -21,9 +21,10 @@ def _csp(
     form_self: bool = False,
 ) -> str:
     """The Content-Security-Policy. Nothing loads by default; the only relaxations
-    are the page's own inline ``<style>`` and — only when the action form is
-    served — a same-origin ``form-action`` so the reclaim POST is permitted. No
-    images, fonts, or frames: the page ships zero external assets.
+    are the page's own inline ``<style>`` (and the inline widths of the dashboard's
+    ledger) and — only when the action form is served — a same-origin ``form-action``
+    so the reclaim POST is permitted. No images, fonts, or frames: the page ships zero
+    external assets.
 
     ``script_nonce`` is the sole path to any script execution (#80): when the opt-in
     ``WEB_ACTION_INLINE_SCRIPT`` enhancement is on, a fresh per-response nonce admits

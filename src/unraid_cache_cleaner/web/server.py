@@ -36,6 +36,7 @@ from .layout import (
 from .operations import OperationsViewer, RunReportReader
 from .pages import actions as actions_page
 from .pages import cleanup as cleanup_page
+from .pages import dashboard as dashboard_page
 from .pages import duplicates as duplicates_page
 from .pages import extraction as extraction_page
 from .pages import logs as logs_page
@@ -277,7 +278,7 @@ class _Handler(BaseHTTPRequestHandler):
         return not self._history_auth_required or self._reclaim_credential_ok()
 
     def _report_view_authorized(self) -> bool:
-        """Whether the report read surface (``/duplicates`` + ``/api/report``) may be
+        """Whether the report read surface (``/``, ``/duplicates``, ``/api/report``, …) may be
         served (#85). Off by default (``True``, LAN-readable as before);
         independent of the history gate. When on, the request must present a valid
         reclaim credential — evaluated before the viewer reads the report provider, so
@@ -1062,6 +1063,10 @@ def _get_health_api(handler: _Handler, path: str) -> tuple:
     return _json(dict(verdict, web={"status": "ok"}))
 
 
+def _get_dashboard_html(handler: _Handler, path: str) -> tuple:
+    return _html(dashboard_page.render_dashboard_html(handler._dashboard(), nav=handler._nav()))
+
+
 def _get_dashboard_api(handler: _Handler, path: str) -> tuple:
     return _json(handler._dashboard())
 
@@ -1091,8 +1096,10 @@ def _get_logs_api(handler: _Handler, path: str) -> tuple:
 
 
 _GET_ROUTES: Tuple[Route, ...] = (
-    # Until the dashboard has its page, the home address leads to the report as it always did.
-    Route(("/",), _moved_to(duplicates_page.PATH, HTTPStatus.FOUND)),
+    # Figures and paths of the report and the cleanup page, so both are gated as they are. Their
+    # reclaim rows also stand behind the history gate, which ``_dashboard`` asks before it reads them.
+    Route((dashboard_page.PATH,), _get_dashboard_html, _GATE_REPORT, dashboard_page.NAV),
+    Route(("/api/dashboard",), _get_dashboard_api, _GATE_REPORT),
     # Bookmarks from when the report was the home page.
     Route(("/index.html",), _moved_to(duplicates_page.PATH, HTTPStatus.MOVED_PERMANENTLY)),
     Route((duplicates_page.PATH,), _get_report_html, _GATE_REPORT, duplicates_page.NAV),
@@ -1108,9 +1115,6 @@ _GET_ROUTES: Tuple[Route, ...] = (
     Route((extraction_page.API_PATH,), _get_extraction_api, _GATE_REPORT),
     Route((logs_page.PATH,), _get_logs_html, _GATE_LOGS, logs_page.NAV, form_self=True),
     Route((logs_page.API_PATH,), _get_logs_api, _GATE_LOGS),
-    # Figures and paths of the report and the cleanup page, so it is gated as they are. Its
-    # reclaim rows also stand behind the history gate, which ``_dashboard`` asks before it reads them.
-    Route(("/api/dashboard",), _get_dashboard_api, _GATE_REPORT),
     Route(("/healthz",), _get_healthz),
     Route(("/api/health",), _get_health_api),
 )
