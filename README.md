@@ -209,6 +209,20 @@ With the [web UI](#web-gui) running, `GET /api/health` serves the same verdict a
 
 Times are epoch seconds. `reasons` names the faults of a `degraded` block: `unreadable`, `malformed`, `clock-skew`, `stale` or `errors` for the last cycle, and `errors` for the Plex report, whose age alone is no fault. `failed_count` is `null` while extraction is off, and when the state database cannot be read.
 
+The image runs `healthcheck` about every minute as its Docker `HEALTHCHECK`, so `docker ps` and Unraid's Docker page show the container as healthy or unhealthy:
+
+- Three checks in a row that fail, by exiting with anything but `0` or by taking longer than ten seconds, make the container `unhealthy`. The next one that exits `0` makes it `healthy` again. Docker has no state for `unknown`, which it shows as `healthy`.
+- In the first ten minutes after a start a failed check does not count, so a first cycle on a large tree has time to finish. That grace ends early with the first check that succeeds.
+- Docker itself only shows the state: an unhealthy container keeps running.
+
+To read the last results, each with the line it printed:
+
+```bash
+docker inspect --format '{{json .State.Health}}' unraid-cache-cleaner
+```
+
+To run the container without the check, add `--no-healthcheck` to `docker run` (on Unraid, to **Extra Parameters**).
+
 <a id="operating-model"></a>
 
 ## How qBittorrent Cleanup Works
@@ -544,7 +558,7 @@ Core routes are:
 
 Mutation routes are unavailable unless the action layer is enabled: with actions off, `POST /api/reclaim` and the other mutation routes return `405`. `POST /api/rescan` returns `202` (started), `409` (already running), `403` (rejected token), or `503` when actions are enabled but the web process has no Plex credentials; `POST /api/reclaim` refuses a missing or wrong token. Regeneration routes additionally require Plex credentials. A missing or not-yet-generated report, invalid JSON, or JSON that is not an object renders an empty state rather than causing a server error; a report file that is not valid UTF-8 can still produce a `500`.
 
-`/healthz` proves only that the optional HTTP listener is answering. It does not prove qBittorrent connectivity, successful cleanup cycles, or report freshness, and the image does not define a Docker `HEALTHCHECK`.
+`/healthz` proves only that the optional HTTP listener is answering. It does not prove qBittorrent connectivity, successful cleanup cycles, or report freshness. Whether cycles succeed is what the container's health state shows, and `/api/health` also tells when the Plex report was generated: see [Health check](#health-check).
 
 <a id="reclaiming-duplicates-from-the-browser-phase-2"></a>
 
@@ -908,7 +922,7 @@ Use the [Quick Start](#quick-start-on-unraid). Additional deployment background 
 
 ### Verify a healthy cleanup cycle
 
-A running container is not proof that cleanup is succeeding. Service mode logs a failed cycle, sleeps for the poll interval, and tries again while the container remains running.
+A running container is not proof that cleanup is succeeding. Service mode logs a failed cycle, sleeps for the poll interval, and tries again while the container remains running. The container's [health state](#health-check) turns `unhealthy` when the last completed cycle is more than three poll intervals old or recorded errors. It does not notice a cleaner that has never completed one, and it does not judge what a cycle decided.
 
 Verify all of these:
 
@@ -917,13 +931,14 @@ Verify all of these:
 3. dry-run `delete` actions match files you genuinely expect to be orphaned; and
 4. with seeding retention enabled, `would_remove` rows name only torrents whose obligation you know is met, no `retention-remove` row is `failed`, and the report's `errors` is empty: a retention pass that stopped is named there, while the rest of the cycle looks healthy.
 
-The optional `/healthz` route only checks HTTP-listener liveness. It does not validate qBittorrent, Plex, a cleanup cycle, or report freshness.
+The optional `/healthz` route only checks HTTP-listener liveness. It does not validate qBittorrent, Plex, a cleanup cycle, or report freshness; `/api/health` answers for the last two.
 
 ### Common problems
 
 | Symptom | Check |
 | --- | --- |
 | `Name or service not known` for qBittorrent | Put both containers on the same user-defined network, or use the Unraid/LAN IP and published WebUI port |
+| The container is shown as `unhealthy` | `docker inspect --format '{{json .State.Health}}' unraid-cache-cleaner` shows what the last checks printed, or that they timed out; `docker exec unraid-cache-cleaner unraid-cache-cleaner healthcheck` gives the verdict as it is now. [Health check](#health-check) says what each reason means |
 | No valid watch roots | Confirm the host bind exists and the cleaner's in-container target exactly matches the path qBittorrent reports |
 | Live torrent data appears orphaned | Stop at dry-run; compare both containers' mounts and qBittorrent `content_path` values |
 | Candidates exist but eligible count is zero | Wait for both `ORPHAN_GRACE_SECONDS` and `MIN_FILE_AGE_SECONDS`; the first observation starts the grace clock |
@@ -1043,7 +1058,7 @@ See [docs/architecture.md](docs/architecture.md) for component design, [CHANGELO
 - Plex reports are manual, externally scheduled, or browser-triggered; cleanup polling does not automatically generate them.
 - The web server is intended for a trusted LAN and has no native TLS or multi-user account system.
 - Completed cleanup, retention, and media deletes have no quarantine or undo.
-- There is no metrics endpoint or Docker health check.
+- There is no metrics endpoint.
 - The published workflow currently targets Linux/amd64 rather than an explicit multi-platform image.
 
 ## License
