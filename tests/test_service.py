@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import sqlite3
 import tempfile
@@ -13,6 +14,7 @@ from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from _failing_lookup import failing_lookup
 from unraid_cache_cleaner.config import Config
 from unraid_cache_cleaner.extractor import Extractor
 from unraid_cache_cleaner.models import TorrentRecord
@@ -459,6 +461,30 @@ class ServiceTests(unittest.TestCase):
             self.assertFalse(orphan_dir.exists())
             self.assertTrue(active_file.exists())
             self.assertEqual({action.action for action in report.actions}, {"delete", "rmdir"})
+
+    def test_a_torrent_folder_that_cannot_be_looked_up_stops_the_cycle(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            watch_root, config_root = Path(tempdir) / "data", Path(tempdir) / "config"
+            folder = watch_root / "Show.S01"
+            folder.mkdir(parents=True)
+            config_root.mkdir()
+            seeding, orphan = folder / "e01.mkv", watch_root / "orphan.mkv"
+            seeding.write_text("seeding")
+            orphan.write_text("orphan")
+            torrent = TorrentRecord(
+                torrent_hash="abc", name="Show.S01", state="uploading", save_path=watch_root, content_path=folder
+            )
+            config = _config(watch_root, config_root)
+            service = CleanerService(config, FakeClient([torrent], watch_root), StateStore(config.state_db_path))
+
+            # The mount fails for a moment, while the plan is made. When the scan lists the folder, it answers again.
+            with failing_lookup(folder, times=1), self.assertRaises(OSError) as raised:
+                service.run_once()
+
+            self.assertEqual(raised.exception.errno, errno.EIO)
+            self.assertTrue(seeding.exists())
+            self.assertTrue(orphan.exists())
+            self.assertFalse(config.report_path.exists())
 
     def test_excluded_globs_keep_non_torrent_files(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:

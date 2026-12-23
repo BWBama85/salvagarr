@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import errno
 import os
+import stat
 from pathlib import Path
 from typing import Iterable, Optional, Sequence, Tuple, Union
 
@@ -13,6 +15,35 @@ def normalize_path(path: Union[Path, str]) -> Path:
     """Normalize a path without dereferencing symlinks."""
 
     return Path(os.path.abspath(os.path.normpath(str(path))))
+
+
+#: The errors of a lookup which mean that nothing can be at the path. Any other one leaves that open.
+_NOTHING_THERE = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG})
+
+
+def stat_or_none(path: Path) -> Optional[os.stat_result]:
+    """The status of the file at ``path``, or ``None`` when nothing is there.
+
+    Raises ``OSError`` when the lookup itself fails, as on a mount that has gone away. ``Path.exists()``,
+    ``is_dir()`` and ``is_symlink()`` hide that: since Python 3.14 they answer ``False`` to every error, and
+    a cleaner that takes "cannot tell" for "not there" deletes what it should have protected.
+    """
+
+    try:
+        return os.stat(path)
+    except ValueError:  # a name that no file can have, such as one with a NUL in it
+        return None
+    except OSError as exc:
+        if exc.errno in _NOTHING_THERE:
+            return None
+        raise
+
+
+def is_directory(path: Path) -> bool:
+    """Whether a directory, or a link to one, is at ``path``. Raises where :func:`stat_or_none` does."""
+
+    found = stat_or_none(path)
+    return found is not None and stat.S_ISDIR(found.st_mode)
 
 
 def map_media_path(
@@ -78,12 +109,6 @@ def collapse_roots(paths: Sequence[Path]) -> tuple[Path, ...]:
     return tuple(collapsed)
 
 
-def _treat_content_as_directory(content_path: Path) -> bool:
-    if content_path.exists():
-        return content_path.is_dir()
-    return False
-
-
 def build_protection_plan(
     torrents: list[TorrentRecord],
     watch_roots: tuple[Path, ...],
@@ -103,7 +128,7 @@ def build_protection_plan(
         if not is_within_any(content_path, normalized_roots) and not is_within_any(save_path, normalized_roots):
             continue
 
-        if _treat_content_as_directory(content_path):
+        if is_directory(content_path):
             protected_dirs.add(content_path)
             continue
 
