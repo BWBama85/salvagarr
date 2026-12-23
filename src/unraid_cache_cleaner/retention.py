@@ -1,8 +1,8 @@
-"""Per-tracker seeding retention: has a finished torrent met its tracker's obligation? (#113)
+"""Per-tracker seeding retention: may a finished torrent be removed? (#113)
 
-Pure decision logic, no I/O. A torrent *and its data* are removed on an ``eligible`` verdict, and a
-wrong one is a hit-and-run penalty on a private tracker, so a fact that is missing, unreadable or
-unknown is a refusal that says why, never a guess.
+Decision logic: nothing here talks to qBittorrent or changes a file. A torrent *and its data* are
+removed on an ``eligible`` verdict, and a wrong one is a hit-and-run penalty on a private tracker, so
+a fact that is missing, unreadable or unknown is a refusal that says why, never a guess.
 
 A tracker is recognised only by the exact hosts of the torrent's full announce list. Its name need
 not appear in any of them, and one tracker can announce under several unrelated domains.
@@ -10,10 +10,17 @@ not appear in any of them, and one tracker can announce under several unrelated 
 
 from __future__ import annotations
 
+import errno
 import math
+import os
 import re
+from collections import deque
 from dataclasses import dataclass
+from itertools import chain
+from pathlib import Path
 from typing import Iterable, Optional, Sequence
+
+from .models import TorrentRecord
 
 #: What a verdict says: the obligation is met, not met yet, or cannot be judged.
 ELIGIBLE = "eligible"
@@ -167,3 +174,82 @@ def judge(
     if ratio >= highest.min_ratio:
         return RetentionVerdict(ELIGIBLE, highest.name, seeding_time, ratio, BY_RATIO)
     return RetentionVerdict(NOT_YET, longest.name, seeding_time, ratio)
+
+
+#: How many symbolic links Linux follows on one path before it takes them for a loop.
+_MAX_LINKS = 40
+
+
+class UnlocatedData(Exception):
+    """It cannot be told where one torrent's data is. Any other could then share it, so none may be removed."""
+
+
+def _way_to(path: Path) -> list[Path]:
+    """Every folder and link that the absolute ``path`` leads through, and last of all where it ends.
+
+    Raises ``OSError`` when a part that is there cannot be followed (no permission, a loop of links).
+    """
+
+    way, links = [Path("/")], 0
+    ahead = deque(str(path).split("/"))
+    while ahead:
+        name = ahead.popleft()
+        step = os.path.join(way[-1], name)  # "." and "..", too, take the right to enter the folder
+        way.append(way[-1].parent if name == ".." else way[-1] / name)
+        try:
+            target = os.readlink(step)
+        except OSError as exc:
+            # No link, or nothing can be there: not downloaded yet, or on a mount that only qBittorrent has.
+            if exc.errno not in (errno.EINVAL, errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG):
+                raise
+            continue
+        links += 1
+        if links > _MAX_LINKS:
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
+        way.append(Path("/") if target.startswith("/") else way[-1].parent)
+        ahead.extendleft(reversed(target.split("/")))
+    return way
+
+
+def _locate(torrent: TorrentRecord) -> list[Path]:
+    """The way to the torrent's data, which is where it ends.
+
+    Raises :class:`UnlocatedData` when that cannot be told.
+    """
+
+    # qBittorrent moves torrents one by one, and lists each that waits where it was. By then its data can
+    # have gone ahead with another torrent that shares it and is already listed at the new place. A restart
+    # drops the moves that still wait: such a torrent is checked first, and then listed as missing its files.
+    if torrent.state in ("moving", "checkingResumeData", "missingFiles"):
+        raise UnlocatedData(f"qBittorrent lists {torrent.name} as {torrent.state}, so where its data is cannot be told")
+    # Until its metadata arrives a torrent has no path to report, no size and no data. A guess will do for it.
+    no_metadata = torrent.size == 0 and torrent.total_size is None
+    if not (torrent.content_path_reported or no_metadata) or not torrent.content_path.is_absolute():
+        raise UnlocatedData(f"qBittorrent reports no usable content path for {torrent.name}")
+    try:
+        return _way_to(torrent.content_path)
+    except OSError as exc:
+        raise UnlocatedData(f"the content path of {torrent.name} cannot be followed: {exc}") from exc
+
+
+def data_sharers(torrents: Sequence[TorrentRecord]) -> list[Optional[TorrentRecord]]:
+    """For each torrent, another one whose content path equals or leads through its own, or the reverse.
+
+    qBittorrent deletes a removed torrent's files even while another torrent still seeds them, as when
+    one download is cross-seeded to a second tracker. Links *inside* a torrent's folder are not followed.
+    Raises :class:`UnlocatedData` when the data of any of them cannot be located.
+    """
+
+    ways = [_locate(torrent) for torrent in torrents]
+    at: dict[Path, list[TorrentRecord]] = {}
+    through: dict[Path, list[TorrentRecord]] = {}
+    for torrent, way in zip(torrents, ways):
+        at.setdefault(way[-1], []).append(torrent)
+        for place in way:
+            through.setdefault(place, []).append(torrent)
+
+    def sharer(torrent: TorrentRecord, way: list[Path]) -> Optional[TorrentRecord]:
+        near = chain(through[way[-1]], *(at.get(place, ()) for place in way))
+        return next((other for other in near if other is not torrent), None)
+
+    return [sharer(torrent, way) for torrent, way in zip(torrents, ways)]
