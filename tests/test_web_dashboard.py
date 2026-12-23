@@ -173,6 +173,17 @@ class DashboardApiTests(_Dashboard):
         self.assertEqual((eligible, sorted(waiting), len(deferred)), ([2 * GiB], [1 * GiB, 5 * GiB], 3))
         self.assertEqual(extraction["counts"]["deferred"], 4, "the page still counts the one that is gone")
 
+    def test_one_overview_describes_one_run_at_one_moment(self) -> None:
+        self.write_run()
+        # A cycle publishes the first report while the overview is being gathered.
+        published = iter([("missing", None), RunReportReader(self.last_run)()])
+        moments = iter([NOW, NOW + 10**6])
+        payload = self.payload(**self.sources(report=lambda: next(published), clock=lambda: next(moments)))
+        self.assertEqual((payload["now"], payload["first_run"], payload["dry_run"]), (NOW, True, None))
+        self.assertEqual(payload["health"]["cleanup"]["status"], "unknown")
+        moments = iter([NOW, NOW + 10**6])  # the run is there from the start, and the gathering takes long
+        self.assertEqual(self.payload(**self.sources(clock=lambda: next(moments)))["health"]["cleanup"]["status"], "ok")
+
     def test_a_figure_of_zero_is_not_a_missing_one(self) -> None:
         self.store()
         self.write_run()

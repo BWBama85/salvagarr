@@ -35,7 +35,7 @@ def dashboard_payload(
     cleanup = operations.cleanup_api()
     report = viewer.report_api()
     history = viewer.actions_api() if history_authorized else {"available": False, "actions": []}
-    health = operations.health(report)
+    health = operations.health(report, cleanup=cleanup)
     run = cleanup["report"]
     # What the last cycle deferred. The extraction page's count keeps an archive that was removed
     # before it could be extracted, because nothing later is ever recorded for it.
@@ -57,8 +57,8 @@ def dashboard_payload(
     )
     return {
         "now": cleanup["now"],
-        # Nothing recorded anywhere. The service creates the database before its first cycle
-        # ends, so an empty one is still a first run.
+        # Nothing this overview could show. The service creates the database before its first
+        # cycle ends, so an empty one is still a first run.
         "first_run": not (
             cleanup["report_available"] or cleanup["report_malformed"] or cleanup["report_unreadable"]
             or report["available"] or cleanup["candidates"] or activity or operations.extraction_recorded()
