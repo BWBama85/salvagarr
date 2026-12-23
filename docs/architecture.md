@@ -2,7 +2,7 @@
 
 ## Goal
 
-Delete leftover cache/download files that qBittorrent failed to remove, without needing to copy code into the qBittorrent container and without deleting files that still belong to a live torrent.
+Delete leftover cache/download files that qBittorrent failed to remove, without needing to copy code into the qBittorrent container and without deleting files that still belong to a live torrent. Optionally, remove a torrent that has met its tracker's seeding obligation, through qBittorrent itself.
 
 ## Core Design Choices
 
@@ -12,7 +12,7 @@ This project is designed as an Unraid companion container. That keeps it decoupl
 
 ### qBittorrent is the source of truth
 
-The service polls the qBittorrent WebUI API. If a torrent still exists in qBittorrent, its content remains protected.
+The service polls the qBittorrent WebUI API. If a torrent still exists in qBittorrent, orphan cleanup leaves its content alone. Only the opt-in [seeding retention](#opt-in-seeding-retention) removes a torrent that is still there, by asking qBittorrent to.
 
 ### Directory protection beats file matching for active content
 
@@ -47,8 +47,10 @@ Minimal authenticated client (subclass of `JsonHttpClient`) for:
 - `POST /api/v2/auth/login`
 - `GET /api/v2/app/defaultSavePath`
 - `GET /api/v2/torrents/info`
+- `GET /api/v2/torrents/trackers` (one torrent's full announce list)
+- `POST /api/v2/torrents/delete` (one torrent, always with `deleteFiles=true`)
 
-Adds a session `CookieJar` (via `_extra_handlers`) and keeps its own `_request` for the form-encoded login POST and one-shot 403 re-authentication.
+Adds a session `CookieJar` (via `_extra_handlers`) and keeps its own `_request` for the form-encoded POSTs and one-shot 403 re-authentication.
 
 ### `planner.py`
 
@@ -66,9 +68,13 @@ Recursively scans watch roots while skipping protected subtrees and excluded sys
 
 Stores the live orphan candidate set in SQLite so the service can apply a grace window across polling cycles.
 
+### `retention.py`
+
+Seeding retention: the rule type and its parser (`RETENTION_RULES`), `judge`, the pure decision for one torrent, and `RetentionPass`, which applies it to a cycle's torrents.
+
 ### `service.py`
 
-Coordinates one scan cycle or an endless polling loop, applies deletion policy, removes empty directories, and writes the latest report.
+Coordinates one scan cycle or an endless polling loop, applies deletion policy, removes empty directories, runs the retention pass, and writes the latest report.
 
 ## Plex duplicate reporting
 
@@ -152,7 +158,8 @@ token form posting to `POST /actions/unlock`, which validates the token via
 `ReclaimService.authorized` (never reading the report), mints the `ucc_session`, and
 `303`-redirects back (`next` is restricted to an allow-list of the gated pages, never an open
 redirect). The operations pages `/cleanup`, `/extraction`, `/logs` and their `/api/*` twins sit
-behind the same report gate: they expose download paths and log lines, the report's exposure class. Every dynamic response also carries `Cache-Control: no-store` so a shared proxy
+behind the same report gate: they expose download paths and log lines, the report's exposure class, and with seeding retention also
+torrent names, rule names, and the announce hosts no rule lists. Every dynamic response also carries `Cache-Control: no-store` so a shared proxy
 cannot replay a cookie-authorized report to an unauthenticated client. The
 rendering functions are pure over the report dict, and the report is supplied by
 an injectable provider (the default reads the file; tests inject a fake), so the
@@ -185,7 +192,8 @@ and the cleaner's `last-run.json`) publish through `fileio.atomic_write_text` (t
 #### Operations pages and the log buffer (#116-#118)
 
 `/cleanup` joins the cleaner's `last-run.json` with every row of the live `candidates`
-table and the 200 most recent `delete`/`rmdir`/`extract` `actions` rows; each candidate's grace and file-age timers use the same
+table and the 200 most recent `delete`/`rmdir`/`extract` `actions` rows (`retention-remove` rows are
+left out on purpose and reach the page through the last-run report); each candidate's grace and file-age timers use the same
 two comparisons as `StateStore.get_eligible_candidates`, and a future mtime is flagged
 with its earliest eligible time. `/extraction` merges the `extractions` ledger (which only
 ever holds `claimed` or `extracted`) with each archive's latest recorded `extract` outcome
@@ -313,10 +321,11 @@ The service fails closed:
 - missing watch roots stop the run
 - files are only removed in non-dry-run mode
 - failed deletes are logged and kept in state for later retries
+- seeding retention refuses a torrent it cannot judge, and stops, without failing the cycle, when qBittorrent does not answer or refuses the session, or when a torrent's data cannot be located
 
 ## Current Scope
 
-This version focuses on safe orphan cleanup for qBittorrent download/cache paths. It ships a web viewer for the Plex duplicate report (`web/`) and an opt-in, fail-closed action layer to reclaim duplicates from the browser (`web_actions.py`, `WEB_ENABLE_ACTIONS=true`), but does not yet:
+This version focuses on safe orphan cleanup for qBittorrent download/cache paths, with opt-in RAR extraction and seeding retention in the same cycle. It ships a web viewer for the Plex duplicate report (`web/`) and an opt-in, fail-closed action layer to reclaim duplicates from the browser (`web_actions.py`, `WEB_ENABLE_ACTIONS=true`), but does not yet:
 
 - subscribe to qBittorrent push events
 - trigger a Plex *library* rescan from the web UI (the authorized `Regenerate report` action rebuilds this tool's duplicate report, not Plex's library)
@@ -348,4 +357,41 @@ whole mount. An `extractions` table records claims and completions: a
 claim-before-extract guard stops a one-shot `extract` from colliding with a
 running `service`, and completed archives are skipped on later cycles. The
 standalone `extract` subcommand runs the same engine against `WATCH_PATHS` alone.
+
+### Opt-in seeding retention
+
+Module `retention.py` removes a finished torrent, with its data, once it has met the seeding
+obligation of the tracker it came from. It is **off by default** (`RETENTION_ENABLED=false`), honors
+`DRY_RUN`, and has no built-in rule. It is the only part of the cleaner that decides a torrent is
+finished, so it is built to refuse:
+
+- `judge` is pure. A tracker is recognised only by the exact hosts of the torrent's full announce
+  list, because one tracker can announce under several unrelated domains and the torrent list's
+  `tracker` field changes on failover. A fact that is missing, unreadable or unknown is a refusal with
+  its reason. No reason quotes an announce URL, which carries the user's passkey.
+- `RetentionPass` judges every torrent before it removes the first one. Right before a live removal it
+  fetches the torrent list again and judges on it once more what it is about to remove, since the cycle's
+  own list can be an hour old after an extraction. It accepts only qBittorrent's states of a finished
+  torrent at rest. Two facts qBittorrent does not warn about are refused as well: a selected size below
+  the total size, since `progress` is 1 while the tracker still counts the torrent as incomplete, and a
+  content path that overlaps another torrent's, since qBittorrent deletes a removed torrent's files even
+  while another one seeds them. An HTTP error about one torrent refuses that torrent. No answer, a refused
+  session, no usable new list, or a torrent whose data cannot be located (it is being moved, or misses its
+  files) stops the pass.
+- Of qBittorrent's seed time, only what must be seeding of the complete torrent counts. It can hold days
+  when only some of the files were selected. Those lie between adding the torrent and its completion date,
+  so that whole stretch is left out. A recheck can add time the torrent was stopped, so no more counts than
+  the time it was active. A torrent whose times cannot be, such as one that was active for longer than since
+  it was added, is refused: a clock was wrong, or was set forward while qBittorrent ran, which adds the jump
+  to both counts. The list does not show every case: libtorrent keeps an
+  earlier completion date when files are selected while the torrent is not complete as far as it was selected
+  (during a recheck, say) or when a recheck finds files that were not selected, and its versions 1.2.20 and
+  2.0.11 count time in which a torrent ran incomplete between two rechecks.
+- `CleanerService.run_once` runs the pass after the orphan step, on the torrent list the cycle already
+  fetched. It waits for neither an extraction nor an import. The orphan step's actions are recorded
+  first, so a retention failure cannot lose them. The pass's own actions (`retention-remove`: `removed`,
+  `would_remove`, `refused`, `failed`) go to the `actions` table and the run report, and the reason it
+  stopped goes to the report's `errors`. So does a failure to write its actions to the table, which the
+  report then still lists. If neither can be written, as when `/config` fills up during the pass, a
+  removal is only logged, at `INFO`.
 

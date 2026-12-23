@@ -3,13 +3,14 @@
 `unraid-cache-cleaner` is a container-first storage-maintenance service for Unraid and other Linux hosts. It can:
 
 - remove files left behind after a torrent is removed from qBittorrent;
+- remove finished torrents, with their data, once each has met the seeding rule you set for its tracker (off by default);
 - extract RAR releases in the download path so Radarr or Sonarr can import them;
 - find and rank duplicate movie and TV files reported by Plex;
 - confirm duplicate content with optional partial or full hashing;
 - annotate copies with Radarr/Sonarr tracking state; and
 - serve the duplicate report in a web UI, with an optional, audited reclaim workflow.
 
-The cleanup, extraction, reporting, and web features are independent. You can run only the qBittorrent cleaner, only the Plex report, or combine them in one container. Destructive features are disabled or dry-run-only by default.
+The cleanup, extraction, reporting, and web features are independent; seeding retention runs only as part of the cleanup cycle. You can run only the qBittorrent cleaner, only the Plex report, or combine them in one container. Destructive features are disabled or dry-run-only by default.
 
 Although the packaged image is designed for Unraid, the CLI also works on compatible Linux/Docker hosts and from a Python 3.9+ environment. The Python runtime has no third-party dependencies; the image also includes `unar`/`lsar` for the optional extraction feature.
 
@@ -19,6 +20,7 @@ Although the packaged image is designed for Unraid, the CLI also works on compat
 | --- | --- | --- | --- |
 | qBittorrent orphan cleanup | `service` or `scan` | `DRY_RUN=true` | Only with `DRY_RUN=false` |
 | RAR extraction | cleanup cycle or `extract` | `EXTRACT_ENABLED=false` | Only when enabled and `DRY_RUN=false` |
+| [Seeding retention](#seeding-retention) | cleanup cycle, with `RETENTION_RULES` | `RETENTION_ENABLED=false` | Only when enabled and `DRY_RUN=false`: qBittorrent removes the torrent and its data |
 | Plex duplicate report | `plex-duplicates` | Read-only toward Plex/media; writes its report/cache under `/config` | No |
 | Content-hash confirmation | `HASH_MODE=partial` or `full` with `plex-duplicates`; needs the media mounted (read-only is enough) and `WEB_MEDIA_PATH_MAP` | `HASH_MODE=off` | No (reads media only) |
 | Radarr/Sonarr association | `RADARR_URL`/`RADARR_API_KEY` and/or `SONARR_URL`/`SONARR_API_KEY` with `plex-duplicates` | Off until credentials are set | No |
@@ -30,13 +32,14 @@ Although the packaged image is designed for Unraid, the CLI also works on compat
 
 ## Safety Model
 
-- A torrent is protected, regardless of its download state, when its qBittorrent-reported path is mounted at the same path in the cleaner and lies within a watch root. A watch root nested inside a torrent's content directory does not protect that torrent; see [the path-mapping rule](#the-path-mapping-rule). Protection matches container pathnames: if the same downloads are also reachable under another watched path (two bind mounts of one host directory, or a symlinked alias), the copy under the other spelling looks like an orphan. Watch each download tree once, spelled the way qBittorrent reports it.
+- With `RETENTION_ENABLED=true` the cleaner also removes torrents that are still in qBittorrent, with their data, once each has met its tracker's rule. Watch roots, exclusions, the orphan grace period, and the file-age check do not hold such a removal back; see [Seeding Retention](#seeding-retention).
+- A torrent is protected from orphan cleanup, regardless of its download state, when its qBittorrent-reported path is mounted at the same path in the cleaner and lies within a watch root. A watch root nested inside a torrent's content directory does not protect that torrent; see [the path-mapping rule](#the-path-mapping-rule). Protection matches container pathnames: if the same downloads are also reachable under another watched path (two bind mounts of one host directory, or a symlinked alias), the copy under the other spelling looks like an orphan. Watch each download tree once, spelled the way qBittorrent reports it.
 - Multi-file torrent directories are protected as units. With the default parent-protection option, a single-file torrent below a watch root protects its parent directory too.
 - Symlinks found below a watch root are never followed or selected for deletion during the scan, built-in temporary-file globs are always excluded, and operator globs are additive. A configured watch root that is itself a symlink to a directory is followed, so check where each root really resolves.
 - Any file under `WATCH_PATHS` that is not tracked, protected, or excluded becomes an orphan candidate—even if it was never a torrent—so do not aim the cleaner at a mixed-use directory without exclusions. That includes a Plex library: keep library paths outside the watch roots, or exclude their contents with a descendant glob such as `/data/library/*` in `EXCLUDED_GLOBS`, or cleanup can delete library media with `DRY_RUN=false`. A bare directory path (`/data/library`) excludes nothing below it: globs match file paths and basenames, not directories.
 - An untracked file must pass both the persistent orphan grace period and the minimum file-age check before it is eligible. The grace period follows the path, not the file: as long as the path stays a candidate across scans its first-seen time is kept, and the age check uses the current file's mtime, so a file with an old mtime that replaces an orphan at the same path can be deleted without a fresh grace window. Age, torrent protection, and symlink filtering are all checked when the scan runs; cleanup then unlinks the eligible pathname without rechecking its identity, mtime, or torrent membership, so a file, or a symlink to an existing target, that replaces it between the scan and the delete can be removed too. (A replacement directory or a dangling symlink is reported as failed or missing and left alone.) The delete also resolves the file's parent directories again, so if a parent is replaced by a symlink in that window, a file outside the watch root can be deleted: keep the directory tree under a watch root stable while live cleanup runs.
-- Candidate history, extraction records, and delete audits live in a persistent SQLite database under `/config`.
-- Cleanup and extraction default to `DRY_RUN=true`; web reclaims have their own second dry-run switch.
+- Candidate history, extraction records, retention decisions, and delete audits live in a persistent SQLite database under `/config`.
+- Cleanup, extraction, and seeding retention share one switch, which defaults to `DRY_RUN=true`; web reclaims have their own second dry-run switch.
 - The web action layer never reclaims `mismatch` or `different-content` groups, copies with unknown Radarr/Sonarr association, the keeper row, or a target that shares its own group's keeper Plex path. Keeper protection is per report group and compares Plex paths before `WEB_MEDIA_PATH_MAP` translation, so the keeper's file is protected on disk only while distinct Plex paths resolve to distinct files and no other Plex item lists the same file as a reclaimable copy. (A `different` hash bucket inside an `upgrade` group is only an annotation and protects nothing.)
 - A delete of an eligible file that fails at the removal step itself is reported and retried or left for review. A filesystem error just before that (a failing mount during the existence check) can instead abort the cycle after earlier deletions, with no report or audit of them; after a mount failure, check the service log and the report's timestamp. Scanning is quieter: a subdirectory the cleaner cannot read, or a file whose `stat()` fails, is skipped without a warning, so entries the scanner cannot list or stat are simply absent from the counts (a file it can stat but not read is still counted and can be deleted; read permissions alone do not protect an orphan); removing emptied directories is best effort, and a directory that cannot be removed is skipped without a report entry (only successful removals are reported). There is no quarantine or undo after a successful delete.
 
@@ -51,6 +54,7 @@ No automated classifier can replace reviewing your own paths and reports. Keep b
 - [Configuration](#configuration)
 - [Plex Duplicate Report](#plex-duplicate-report)
 - [RAR Extraction](#rar-extraction)
+- [Seeding Retention](#seeding-retention)
 - [Packaging and Other Install Methods](#packaging-and-other-install-methods)
 - [Operations and Troubleshooting](#operations-and-troubleshooting)
 - [Development](#development)
@@ -98,7 +102,7 @@ WATCH_PATHS=/data
 DRY_RUN=true
 ```
 
-If scripts, logs, or unrelated data also live under the watch root, add them to `EXCLUDED_GLOBS` before starting. Exclusions keep files out of orphan cleanup and archive discovery, but not out of an extraction's destination: an archive extracted in place overwrites a same-named file beside it, excluded or not, so with extraction enabled keep unrelated files out of directories where archives are unpacked. An annotated starter file is available at [`.env.example`](.env.example).
+If scripts, logs, or unrelated data also live under the watch root, add them to `EXCLUDED_GLOBS` before starting. Exclusions keep files out of orphan cleanup and archive discovery, but not out of an extraction's destination: an archive extracted in place overwrites a same-named file beside it, excluded or not, so with extraction enabled keep unrelated files out of directories where archives are unpacked. They do not limit [seeding retention](#seeding-retention) either. An annotated starter file is available at [`.env.example`](.env.example).
 
 <a id="4-review-the-run-report"></a>
 
@@ -113,7 +117,7 @@ docker logs --tail 100 unraid-cache-cleaner
 cat /mnt/user/appdata/unraid-cache-cleaner/last-run.json
 ```
 
-The report holds the resolved watch roots, torrent and scanned-file counts, the orphan-candidate and eligible counts (counts only, not a list of candidate paths), warnings/errors, and one row per action taken or that would be taken: a delete or directory-removal row names its target, while an extraction row names the source archive. The report does not list the files an extraction created or overwrote. In a dry run the `delete` actions are eligible files only: with `DELETE_EMPTY_DIRS=true`, directories emptied by deletion are removed, and reported, only by a live run. With extraction enabled, extraction rows are listed separately, and a dry run's `would_extract` does not check whether the archive was already extracted, so it can list one a live run would skip. A cycle that fails before writing the report leaves the previous one in place; the report is published atomically (a temporary file renamed over it), so a reader never sees a half-written file. A skipped watch root appears only in the log. With the web UI on, the [Cleanup page](#operations-pages-cleanup-extraction-logs) shows the same summary plus every orphan candidate's grace and file-age timers. Before relying on the report, check that it parses as JSON, check its timestamp, and read the container log. Leave the service in dry-run mode for at least one full `ORPHAN_GRACE_SECONDS` window (six hours by default) and inspect more than one cycle.
+The report holds the resolved watch roots, torrent and scanned-file counts, the orphan-candidate and eligible counts (counts only, not a list of candidate paths), warnings/errors, and one row per action taken or that would be taken: a delete or directory-removal row names its target, while an extraction row names the source archive. With seeding retention enabled, a `retention-remove` row names a torrent's content path, and there is one for every torrent that was removed, would be removed, could not be removed, or was refused (a pass that stopped, which the report's `errors` names, leaves the rest without one); the eligible count covers orphan files only. The report does not list the files an extraction created or overwrote. In a dry run the `delete` actions are eligible files only: with `DELETE_EMPTY_DIRS=true`, directories emptied by deletion are removed, and reported, only by a live run. With extraction enabled, extraction rows are listed separately, and a dry run's `would_extract` does not check whether the archive was already extracted, so it can list one a live run would skip. A cycle that fails before writing the report leaves the previous one in place; the report is published atomically (a temporary file renamed over it), so a reader never sees a half-written file. A skipped watch root appears only in the log. With the web UI on, the [Cleanup page](#operations-pages-cleanup-extraction-logs) shows the same summary plus every orphan candidate's grace and file-age timers. Before relying on the report, check that it parses as JSON, check its timestamp, and read the container log. Leave the service in dry-run mode for at least one full `ORPHAN_GRACE_SECONDS` window (six hours by default) and inspect more than one cycle.
 
 Dry-run scans still update the persistent candidate observation window. That is intentional: when you later enable deletion, files that have already remained orphaned for the full grace period may be eligible on the next cycle.
 
@@ -127,7 +131,7 @@ Only after the report contains nothing you need, change the container variable:
 DRY_RUN=false
 ```
 
-Restart the container and continue monitoring `/config/last-run.json`. RAR extraction, the web UI, and web reclaims remain off until separately enabled.
+Restart the container and continue monitoring `/config/last-run.json`. RAR extraction, seeding retention, the web UI, and web reclaims remain off until separately enabled. If `RETENTION_ENABLED=true` is already set, this step starts removing torrents too.
 
 <a id="1-mount-the-same-internal-path-qbittorrent-uses"></a>
 
@@ -156,7 +160,7 @@ The image entrypoint is `unraid-cache-cleaner`, and its default command is `serv
 | Command | Purpose | Important requirements |
 | --- | --- | --- |
 | `service` | Run cleanup immediately, then poll forever; optionally host the web UI | qBittorrent settings and valid watch roots |
-| `scan` | Run one cleanup/extraction cycle and exit | Same settings as `service` |
+| `scan` | Run one cleanup cycle, with extraction and seeding retention when they are enabled, and exit | Same settings as `service` |
 | `extract` | Run only the RAR extraction pass | `EXTRACT_ENABLED=true` and an explicit `WATCH_PATHS` |
 | `plex-duplicates` | Generate the read-only Plex JSON/table report | `PLEX_URL` and `PLEX_TOKEN` |
 | `web` | Serve the existing Plex report; actions are still controlled separately | Existing report for useful content; `WEB_ENABLE_ACTIONS` controls mutations |
@@ -183,8 +187,10 @@ On each `scan` or service cycle the cleaner:
 5. walks the watch roots without following symlinks or entering protected directories;
 6. synchronizes the current untracked-file set into SQLite;
 7. marks files eligible only after both the orphan grace and minimum age pass;
-8. reports `would_delete` actions in dry-run mode or removes eligible files otherwise; and
-9. optionally removes now-empty directories and writes the latest JSON report.
+8. reports `would_delete` actions in dry-run mode or removes eligible files otherwise;
+9. optionally removes now-empty directories;
+10. optionally judges the torrents fetched in step 1, and removes (or in dry-run mode reports) those that have met their [seeding rule](#seeding-retention); and
+11. writes the latest JSON report.
 
 The cleaner does not verify that a watch root is the mount you meant: a missing path or a non-directory is skipped, but any existing directory is scanned. If `/data` points at the wrong host directory, the scan can succeed and eventually delete unrelated files there, so verify the host source and container destination in both containers before enabling deletion.
 
@@ -223,7 +229,7 @@ Configuration is environment-variable-only. The table lists the Python runtime d
 | `STATE_DB_PATH` | `/config/state.sqlite3` | SQLite state database (WAL mode; also creates `-wal`/`-shm` sidecar files alongside it) |
 | `REPORT_PATH` | `/config/last-run.json` | JSON summary of the last run. It is published by writing a temporary file in the same directory and renaming it over the report, so mount the directory, never the single file, in every container that touches it. In the cleaner, a bind-mounted file cannot be renamed over (the publish fails with `EBUSY` and the report keeps describing an earlier cycle); in a standalone `web` viewer, a bind-mounted file stays attached to the old file after each replacement |
 | `LOG_LEVEL` | `INFO` | Python log level |
-| `HTTP_MAX_ATTEMPTS` | `1` | Attempts per idempotent (GET/HEAD) request to qBittorrent/Plex/Radarr/Sonarr. `1` = no retry (default); raise it (e.g. `3`) to retry a transient 5xx / connection blip with exponential backoff instead of failing the read on the first hiccup. A non-idempotent POST (qBittorrent login) is never retried |
+| `HTTP_MAX_ATTEMPTS` | `1` | Attempts per idempotent (GET/HEAD) request to qBittorrent/Plex/Radarr/Sonarr. `1` = no retry (default); raise it (e.g. `3`) to retry a transient 5xx / connection blip with exponential backoff instead of failing the read on the first hiccup. A non-idempotent POST (qBittorrent login or torrent removal) is never retried; only a removal answered with `403` is sent once more, after a new login |
 
 ### RAR variables
 
@@ -234,6 +240,14 @@ Configuration is environment-variable-only. The table lists the Python runtime d
 | `EXTRACT_OWNER` | empty | Numeric `uid:gid` for a best-effort chown of extracted files (Unraid = `99:100`); empty skips chown |
 | `EXTRACT_MIN_AGE_SECONDS` | `300` | Skip archives whose newest discovered volume is younger than this (settle guard against still-downloading files). Only volumes archive discovery sees count, so a volume hidden by `EXCLUDED_GLOBS` is not checked though `unar` still reads it: leave every volume visible, or exclude every volume (for example `movie.part*.rar`) to skip the set |
 | `EXTRACT_PROTECT_SECONDS` | `86400` | Keep recorded extracted output undeletable for at most this long after extraction, so *arr can import it before normal orphan cleanup resumes. A replacement archive at the same path that extracts successfully supersedes the earlier output records |
+
+### Retention variables
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `RETENTION_ENABLED` | `false` | Enable [seeding retention](#seeding-retention) in the `scan`/`service` cycle (opt-in; it removes torrents and their data) |
+| `RETENTION_RULES` | empty | One `name\|host,host,...\|seed_days\|min_ratio` entry per tracker, separated by `;`. Required when retention is enabled. An entry in any other form stops the process at startup, also while retention is off |
+| `RETENTION_SEED_BUFFER_SECONDS` | `14400` | Margin added to the seed time of every rule, never to its ratio |
 
 ### Plex and hashing variables
 
@@ -270,14 +284,14 @@ Configuration is environment-variable-only. The table lists the Python runtime d
 | `WEB_BIND_ADDRESS` | `127.0.0.1` | Address the web UI binds to. The image template and `.env.example` override this to `0.0.0.0` so a published port is reachable |
 | `WEB_PORT` | `8080` | TCP port the web UI listens on |
 | `WEB_ENABLE_ACTIONS` | `false` | Enable [browser/API reclaim](#browser-and-api-reclaim). Off by default; the viewer has no media-mutation route until enabled |
-| `WEB_ACTIONS_DRY_RUN` | `true` | Make reclaim requests report `would-delete` and prevent startup reconciliation from purging staging leftovers. Independent of cleanup/extraction `DRY_RUN`; crash-staged files may still be restored |
+| `WEB_ACTIONS_DRY_RUN` | `true` | Make reclaim requests report `would-delete` and prevent startup reconciliation from purging staging leftovers. Independent of the `DRY_RUN` of cleanup, extraction, and retention; crash-staged files may still be restored |
 | `WEB_ACTION_TOKEN` | empty | Shared secret every reclaim must present (`X-Action-Token` header or `token` JSON field for the API; pasted once in the browser to set an unlock cookie). **Required** to actually delete: with actions enabled but no token, every reclaim is refused |
 | `WEB_ACTION_SESSION_SECONDS` | `3600` | Lifetime (seconds) of the browser unlock session — how long after pasting `WEB_ACTION_TOKEN` a confirm can proceed without re-pasting it. Drives both the cookie `Max-Age` and the signed-token expiry. A non-positive value falls back to `3600` |
 | `WEB_MEDIA_PATH_MAP` | empty | Comma-separated `plex_path:cleaner_path` pairs, e.g. `/media:/library` when Plex reports `/media/...` and this container mounts the same host share at `/library`. Used by hashing and required for filesystem reclaim; an unmapped path is refused |
 | `WEB_ALLOWED_ORIGINS` | empty | Comma-separated external origins allowed to submit browser mutations, e.g. `https://media.example.com`; normally needed behind a TLS-terminating reverse proxy. Empty uses the direct same-origin-vs-`Host` check |
 | `WEB_ALLOWED_HOSTS` | empty | Comma-separated hostnames accepted in the request `Host` header. IP literals and `localhost` are always accepted; add names such as `tower.local`. Hostnames in `WEB_ALLOWED_ORIGINS` are added automatically |
 | `WEB_ACTION_HISTORY_AUTH` | `false` | Require the reclaim credential to view `/actions` and `/api/actions`, which expose previously deleted paths and sizes, and the [Logs page](#operations-pages-cleanup-extraction-logs) `/logs` and `/api/logs`, whose reclaim and staging-sweep lines name the same paths. The API accepts the token header or unlock cookie; the HTML view uses the cookie. Requires actions plus a configured token or fails closed. Independent of report auth |
-| `WEB_ACTION_REPORT_AUTH` | `false` | Require the reclaim credential to view `/`, `/index.html`, and `/api/report`, which expose media paths and sizes, and the [operations pages](#operations-pages-cleanup-extraction-logs) `/cleanup`, `/extraction`, `/logs` and their `/api/*` twins, which expose download paths and log lines. The API accepts the token header or unlock cookie; the HTML view uses the cookie and offers a no-JavaScript unlock form. Requires actions plus a configured token or fails closed. Independent of history auth |
+| `WEB_ACTION_REPORT_AUTH` | `false` | Require the reclaim credential to view `/`, `/index.html`, and `/api/report`, which expose media paths and sizes, and the [operations pages](#operations-pages-cleanup-extraction-logs) `/cleanup`, `/extraction`, `/logs` and their `/api/*` twins, which expose download paths and log lines, and with seeding retention also torrent and tracker names. The API accepts the token header or unlock cookie; the HTML view uses the cookie and offers a no-JavaScript unlock form. Requires actions plus a configured token or fails closed. Independent of history auth |
 | `WEB_LOG_BUFFER_LINES` | `2000` | Lines of this process's log the web [Logs page](#operations-pages-cleanup-extraction-logs) keeps in memory: records at `LOG_LEVEL` but never below INFO (DEBUG is never kept). `0` disables the buffer and hides the page; values above `50000` are capped. Only the `web` command and `service` with `WEB_ENABLED=true` keep a buffer |
 | `WEB_ACTION_INLINE_SCRIPT` | `false` | Enable nonce-authorized progressive enhancements: select-all/live totals and live rescan-status polling. All flows retain a no-JavaScript fallback |
 
@@ -299,6 +313,7 @@ EXCLUDED_GLOBS=/data/logs/*,/data/orphaned-files/*,find_duplicates.sh,rar_extrac
 | --- | --- | --- | --- |
 | Cleanup service | Read/write and persistent | Read/write | Not needed |
 | Cleanup in strict dry-run mode | Read/write and persistent | Read-only is sufficient | Not needed |
+| Seeding retention | Read/write and persistent | As for the cleanup it runs with; qBittorrent deletes the files through its own mount | Not needed |
 | RAR extraction | Read/write and persistent | Read/write | Not needed |
 | Plex report without hashing | Read/write | Not needed | Not needed |
 | Plex report with hashing | Read/write | Not needed | Read-only |
@@ -324,8 +339,8 @@ The published image currently runs as the container's default root user and does
 
 Keep `/config` on durable storage. It contains:
 
-- `state.sqlite3` and its WAL/SHM sidecars: orphan first-seen times, cleanup actions, extraction claims/outputs, and web-reclaim audit history;
-- `last-run.json`: the latest qBittorrent cleanup report;
+- `state.sqlite3` and its WAL/SHM sidecars: orphan first-seen times, cleanup actions, retention decisions, extraction claims/outputs, and web-reclaim audit history;
+- `last-run.json`: the latest qBittorrent cleanup report, retention decisions included;
 - `plex-duplicates.json`: the latest Plex duplicate report;
 - `hash-cache.sqlite3` (the default `HASH_CACHE_PATH`) when `HASH_MODE` is `partial` or `full` and `HASH_CACHE=true`; and
 - the duplicate-report regeneration lock sidecar.
@@ -482,7 +497,7 @@ Core routes are:
 | `/api/report` | GET, HEAD | `{available, report}` JSON snapshot |
 | `/healthz` | GET, HEAD | HTTP listener liveness only |
 | `/actions`, `/api/actions` | GET, HEAD | HTML/JSON reclaim audit history |
-| `/cleanup`, `/api/cleanup` | GET, HEAD | [Cleanup page](#operations-pages-cleanup-extraction-logs): last run, orphan candidates with grace/age timers, recent cleaner actions |
+| `/cleanup`, `/api/cleanup` | GET, HEAD | [Cleanup page](#operations-pages-cleanup-extraction-logs): last run, orphan candidates with grace/age timers, recent orphan-cleanup and extraction actions |
 | `/extraction`, `/api/extraction` | GET, HEAD | Extraction page: each archive's status, extracted files and their protection windows (the claim token is never included) |
 | `/logs`, `/api/logs` | GET, HEAD | Logs page: this process's recent log lines; `?level=WARNING` and `?logger=<prefix>` filter |
 | `/actions/preview` | POST | Browser dry-run preview |
@@ -517,7 +532,7 @@ Generate a token locally, for example:
 python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
 ```
 
-`DRY_RUN` and `WEB_ACTIONS_DRY_RUN` are independent. The first controls qBittorrent cleanup and extraction. The second controls web reclaim deletion and purging of staging residue during startup reconciliation; crash recovery may still restore a staged file to its original name. Keep both true until you have reviewed their separate output.
+`DRY_RUN` and `WEB_ACTIONS_DRY_RUN` are independent. The first controls qBittorrent cleanup, extraction, and seeding retention. The second controls web reclaim deletion and purging of staging residue during startup reconciliation; crash recovery may still restore a staged file to its original name. Keep both true until you have reviewed their separate output.
 
 Before a web reclaim can succeed:
 
@@ -561,7 +576,7 @@ The built-in server has no native TLS, multi-user accounts, or password database
 - With `WEB_ALLOWED_ORIGINS` empty, that origin must be the request's own direct HTTP origin. A non-empty `WEB_ALLOWED_ORIGINS` replaces that comparison: every listed origin is trusted for browser mutations (still subject to the credential and Host checks), whichever host the request was addressed to. Behind a TLS-terminating reverse proxy, add the external origin such as `https://media.example.com`.
 - `X-Forwarded-*` headers are not trusted for Host/origin decisions.
 - Service clients refuse redirects to another host, so qBittorrent cookies, Plex tokens, and Radarr/Sonarr API keys stay on the configured host. HTTPS is enforced through a redirect chain only when the configured base URL is `https://`: with an `http://` base, a same-host chain may move between HTTP and HTTPS. Configure HTTPS base URLs where the service supports them. A redirected POST is refused as well, because following it would turn it into a GET, so `QBITTORRENT_URL` must be the address that answers and not one that redirects. `HTTP_MAX_ATTEMPTS` retries only GET/HEAD reads, never a qBittorrent POST or a Radarr/Sonarr DELETE. When qBittorrent refuses any call but the login with a `403`, as it does once the session has expired, the client logs in again and sends that call once more.
-- Report and action-history views expose absolute media paths and sizes, and the operations pages expose download paths and log lines. They are LAN-readable by default; `WEB_ACTION_REPORT_AUTH=true` gates the report and the operations pages, and `WEB_ACTION_HISTORY_AUTH=true` gates the history and the Logs page, behind the reclaim credential.
+- Report and action-history views expose absolute media paths and sizes, and the operations pages expose download paths and log lines, and with seeding retention also torrent names, rule names, and the announce hosts no rule lists. They are LAN-readable by default; `WEB_ACTION_REPORT_AUTH=true` gates the report and the operations pages, and `WEB_ACTION_HISTORY_AUTH=true` gates the history and the Logs page, behind the reclaim credential.
 - The read-view auth switches fail closed when actions or the token are missing: the gated views return `403` to everyone, and the server logs a startup warning naming the misconfiguration, so check the log when a report or history view is unexpectedly locked. `/healthz` remains unauthenticated but is still subject to the Host allow-list.
 
 `WEB_ACTION_INLINE_SCRIPT=true` adds nonce-authorized progressive enhancement: select-all/live totals on the reclaim form, which makes no `fetch` or XHR requests, and live regeneration-status polling. Only the in-flight regeneration status page gains a scoped `connect-src 'self'` so its poll can `fetch`; every other page keeps the strict policy. All browser flows continue to work without JavaScript.
@@ -588,13 +603,13 @@ curl http://192.168.1.10:8090/api/rescan \
 
 ### Action history
 
-`GET /actions` renders recent `web-reclaim:*` rows, newest first; `GET /api/actions` returns them as `{available, actions}`. History stays readable after you turn actions off: with `WEB_ENABLE_ACTIONS=false` and `WEB_ACTION_HISTORY_AUTH=false`, the existing audit can still be inspected (with history auth on, the view needs actions and a token, so it is locked while actions are off). They show the time, backend, status, bytes, original path, and detail for real reclaims and reconciliation. Preview-only dry runs and validation refusals are not recorded as deletes. The reader reuses one long-lived, query-only SQLite connection and caps results at 200; a missing or legacy database returns `available: false`.
+`GET /actions` renders recent `web-reclaim:*` rows, newest first; `GET /api/actions` returns them as `{available, actions}`. History stays readable after you turn actions off: with `WEB_ENABLE_ACTIONS=false` and `WEB_ACTION_HISTORY_AUTH=false`, the existing audit can still be inspected (with history auth on, the view needs actions and a token, so it is locked while actions are off). They show the time, backend, status, bytes, original path, and detail for real reclaims and reconciliation. Preview-only dry runs and validation refusals are not recorded as deletes. Torrents removed by seeding retention are not listed here; see [where the decisions appear](#where-the-decisions-appear). The reader reuses one long-lived, query-only SQLite connection and caps results at 200; a missing or legacy database returns `available: false`.
 
 ### Operations pages (cleanup, extraction, logs)
 
 Three read-only pages cover the cleaner itself. None of them deletes, extracts, or triggers anything, and each states the time its data was read.
 
-- **Cleanup** (`/cleanup`, `/api/cleanup`): the last run from `REPORT_PATH` (start and finish times, counts, dry-run flag, watch roots, warnings, errors and the run's own actions), every orphan candidate with its grace timer (`ORPHAN_GRACE_SECONDS` since first seen) and file-age timer (`MIN_FILE_AGE_SECONDS` since mtime), and the 200 most recent cleaner and extraction actions from the database. A candidate is shown as eligible once both timers pass, the same test the deletion query uses at scan time. A candidate whose mtime is in the future is flagged **future mtime — never eligible** with the earliest time it could become eligible (with a negative `MIN_FILE_AGE_SECONDS`, which can accept it before then, just **future mtime** and its real eligibility time), instead of a countdown that never seems to move. `report_available` reports a usable run file, `report_malformed` one that exists but does not have the shape the service writes, `report_unreadable` one this web process cannot read (permissions, or not a regular file), `state_available` the database, and `available` is true only when the report and the database are both usable; each half renders on its own when the other is missing or malformed. In dry-run mode every cycle records the files it would delete, so the action list repeats.
+- **Cleanup** (`/cleanup`, `/api/cleanup`): the last run from `REPORT_PATH` (start and finish times, counts, dry-run flag, watch roots, warnings, errors and the run's own actions), every orphan candidate with its grace timer (`ORPHAN_GRACE_SECONDS` since first seen) and file-age timer (`MIN_FILE_AGE_SECONDS` since mtime), and the 200 most recent orphan-cleanup and extraction actions from the database (seeding-retention decisions are only among the last run's own actions). A candidate is shown as eligible once both timers pass, the same test the deletion query uses at scan time. A candidate whose mtime is in the future is flagged **future mtime — never eligible** with the earliest time it could become eligible (with a negative `MIN_FILE_AGE_SECONDS`, which can accept it before then, just **future mtime** and its real eligibility time), instead of a countdown that never seems to move. `report_available` reports a usable run file, `report_malformed` one that exists but does not have the shape the service writes, `report_unreadable` one this web process cannot read (permissions, or not a regular file), `state_available` the database, and `available` is true only when the report and the database are both usable; each half renders on its own when the other is missing or malformed. In dry-run mode every cycle records the files it would delete, so the action list repeats.
 - **Extraction** (`/extraction`, `/api/extraction`): every archive with its status (extracted, claimed, claim expired, deferred, failed), its claimed and extracted times, size, a **future mtime** flag, and the latest outcome the service recorded with its time and detail message, plus each recorded extracted file and when its protection ends (`EXTRACT_PROTECT_SECONDS` after creation; see [RAR extraction](#rar-extraction) for when protection ends early). The ledger only records claims and completed extractions, so deferred and failed archives come from the outcome the `service` loop last recorded for them. An archive the ledger holds keeps the ledger's status; a deferral or failure recorded after its row (a new download reusing the path, or a dry run's check) is tagged **newer** beside it; the one-shot `extract` command records none. The claim token is never shown. With `EXTRACT_ENABLED=false` the page is hidden from the navigation unless the ledger still holds rows.
 - **Logs** (`/logs`, `/api/logs`): this process's recent log lines, newest first, filtered by level and logger-name prefix with a plain GET form. The buffer (`WEB_LOG_BUFFER_LINES`, default 2000) keeps records at `LOG_LEVEL` but never below INFO. It holds only this process's records since it started: the single-container setup (`service` with `WEB_ENABLED=true`) shows everything, a standalone `web` container shows only its own lines, and a restart empties it. The configured credentials (`QBITTORRENT_PASSWORD`, `PLEX_TOKEN`, `RADARR_API_KEY`, `SONARR_API_KEY`, `WEB_ACTION_TOKEN`) are replaced with `[redacted]` before a line is kept, including inside exception text. `docker logs` remains the durable source.
 
@@ -618,13 +633,108 @@ EXTRACT_ENABLED=true DRY_RUN=false WATCH_PATHS=/data unraid-cache-cleaner extrac
 - Extraction is off by default and honors the main `DRY_RUN` switch. A dry run reports `would_extract` and writes no archive output.
 - Successful archives are recorded in SQLite so later cycles do not extract them again. The record matches on the first volume's path and size and the newest discovered volume's mtime (older records without that fingerprint match on path alone): touching a volume can make a later live pass extract the same archive again over edited outputs, and a replacement archive that keeps that metadata is skipped. Identity-aware claims in the shared SQLite store keep a standalone `extract` process and `service` from doing the same work concurrently, provided both use the same `STATE_DB_PATH` and see each archive at the same absolute path (claims are keyed by path, so give every extracting container identical download mount destinations). A claim expires two hours (7,200 seconds) after the start of the extraction pass, not of that archive: the timestamp is taken once before discovery, so time spent on discovery and earlier archives counts. If a pass runs past that, another process can claim a later archive and extract it into the same destination, and the first process's completion may then go unrecorded even though it reports `extracted`: its outputs are protected for that scan only, and the archive can be extracted again.
 - Recorded outputs are protected as exact paths in the current cleanup cycle and for up to `EXTRACT_PROTECT_SECONDS` afterward (24 hours by default), giving Radarr/Sonarr time to import them without protecting an entire watch root. If a different archive replaces the original at the same path and extracts successfully, its outputs supersede the earlier record, and a file only the first archive produced loses protection early.
-- `name.partNN.rar` and legacy `name.rar` + `name.rNN` sets are treated as one archive. A failed integrity test or an unsettled set is deferred, and reconsidered on a later cycle if it is still there. If `unar` itself fails, the archive is reported `failed` and its claim released, so a later pass retries it if it is still present. A `failed` extraction can leave new or overwritten files in the destination that are not protected (depending on where it failed, for the current scan or at all), so they can be deleted in the same or a later live scan if they are eligible orphans: inspect the destination as well as the archive before a retry. A set is picked up from its lowest-numbered visible volume, which must be part 0 or part 1 (or the plain `.rar`), so a set missing both is not picked up at all until one appears. Neither deferral nor failure protects the archive's volumes from cleanup: an untracked archive that meets the cleanup thresholds can be deleted in the same live scan, before any retry.
+- `name.partNN.rar` and legacy `name.rar` + `name.rNN` sets are treated as one archive. A failed integrity test or an unsettled set is deferred, and reconsidered on a later cycle if it is still there. If `unar` itself fails, the archive is reported `failed` and its claim released, so a later pass retries it if it is still present. A `failed` extraction can leave new or overwritten files in the destination that are not protected (depending on where it failed, for the current scan or at all), so they can be deleted in the same or a later live scan if they are eligible orphans: inspect the destination as well as the archive before a retry. A set is picked up from its lowest-numbered visible volume, which must be part 0 or part 1 (or the plain `.rar`), so a set missing both is not picked up at all until one appears. Neither deferral nor failure protects the archive's volumes from cleanup: an untracked archive that meets the cleanup thresholds can be deleted in the same live scan, before any retry. With [seeding retention](#seeding-retention) enabled, a torrent that has met its rule can be removed in that same cycle too, together with an archive that was never extracted.
 - The integrity test is `lsar -test`. Its name is derived by replacing a trailing `unar` in `EXTRACT_TOOL`: when the derived name has no directory part (the default `unar`, and also `./unar`, whose `./` is dropped), `lsar` is looked up on `PATH` separately, so it need not sit beside `unar`; give an absolute `EXTRACT_TOOL` path to use the `lsar` in that same directory. The test is skipped and passes when no name can be derived (an `EXTRACT_TOOL` wrapper whose basename does not end in `unar`) or the derived executable cannot be found (possible on a source install), so a dry run's `would_extract` then says nothing about integrity and a live run finds corruption only while extracting.
 - Integrated `scan`/`service` also defers archives beneath a torrent that qBittorrent reports as incomplete, when that torrent's content path is below a watch root. A torrent whose content path is the watch root itself is not used for this check (it would defer the whole root); archives there rely on the other checks below. Standalone `extract` has no qBittorrent client; it relies on explicit `WATCH_PATHS`, `EXTRACT_MIN_AGE_SECONDS`, first-volume detection, and the integrity test.
 - `unar` runs in place with force-overwrite enabled and recursive extraction of nested archives disabled. Archive members are listed afterwards, during bookkeeping. The recorded outputs are the newly created files, the files whose size or mtime changed, and the existing files whose path matches a listed member. An overwritten file whose size and mtime come out unchanged is therefore missed, neither protected nor chowned, when the member list cannot be read or when its listed name differs from the name `unar` wrote (a member stored with a literal slash is listed as `sub/deep.mkv` but written on Linux as `sub_deep.mkv`); and in that second case an untouched file that happens to exist at the listed path can be recorded instead. A dry run stops before either step, so its output does not show which existing files an archive would overwrite: if collisions matter, compare the archive's member list (`lsar -no-recursion <archive>`, which lists a nested archive as one file, as `unar` extracts it) with the destination directory yourself before a live run. The listing is a guide, not a guarantee: a member stored with a literal slash can be listed as `sub/deep.mkv` but written by `unar` on Linux as `sub_deep.mkv`. Where overwriting an existing file is unacceptable, extract a copy of the archive into an empty directory first and compare the actual output paths.
 - `EXTRACT_OWNER=99:100` performs a best-effort chown of produced files for the common Unraid `nobody:users` ownership. It does not change the container process user.
 
 If you are migrating from an external `rar_extractor.sh` cron, enable this feature, observe a dry run, and remove the old cron so two extractors do not race. The old filename may remain in `EXCLUDED_GLOBS`, but it is no longer required.
+
+## Seeding Retention
+
+Seeding retention removes a finished torrent from qBittorrent, **together with its data**, once it has met the seeding obligation of the tracker it came from. It is off by default. When enabled it runs in every `scan`/`service` cycle, after orphan cleanup, and honors the main `DRY_RUN` switch: a dry run reports `would_remove` and removes nothing.
+
+Orphan cleanup deletes only files that no torrent in qBittorrent protects (see the [Safety Model](#safety-model)). This feature decides by itself that a torrent is finished, so a rule that asks for less than the tracker does costs you a hit-and-run on a private tracker, and the cleaner cannot bring a removed torrent or its files back. Check every rule against the tracker's current terms, and read a dry run before you enable removals.
+
+### Set the rules
+
+No tracker is built in. `RETENTION_RULES` holds one entry per tracker, separated by `;`, with four fields separated by `|`: a name of your choice without a slash, the tracker's announce hosts, the seed time in days, and the minimum ratio. This example is one operator's set of rules, not the trackers' published terms:
+
+```ini
+RETENTION_ENABLED=true
+RETENTION_RULES=Darkpeers|darkpeers.org|6|1.0;TorrentLeech|tracker.torrentleech.org,tracker.tleechreload.org|7|1.0;iPTorrents|routing.bgp.technology,ssl.empirehost.me,localhost.stackoverflow.tech|14|1.0
+RETENTION_SEED_BUFFER_SECONDS=14400
+```
+
+A finished torrent is eligible as soon as **either** is true:
+
+- it has seeded for the rule's days plus `RETENTION_SEED_BUFFER_SECONDS` (four hours by default); or
+- its ratio has reached the rule's minimum. The buffer does not apply to the ratio.
+
+Not all of qBittorrent's seed time counts:
+
+- Its figure starts once the *selected* files are done, so it can hold days in which the rest of the torrent was still missing, and the tracker has not credited those. qBittorrent does not say whether it does. The cleaner therefore leaves out the whole time from `Added On` to `Completed On`, and every torrent seeds longer by that time: minutes or hours for most, weeks for a download that was stalled for weeks.
+- A recheck can add time in which the torrent was stopped. So what counts is the shorter of the two times in the `Time Active` column (active, and seeded for), less the time from `Added On` to `Completed On`.
+
+A torrent that is stopped before it has seeded long enough by that count, by you or by a seeding limit in qBittorrent, is not removed for its seed time, and no row says so. Set such a limit well above the rule, or remove the torrent yourself once its tracker shows that it has met its obligation.
+
+If you select more files of a torrent that was already complete, do it while qBittorrent shows it at 100%: not during a recheck, and not while files are missing. Otherwise, and when a recheck finds files that you had not selected, qBittorrent keeps the earlier completion date, and the time since then counts although files were missing. With libtorrent 1.2.20 or 2.0.11, so does time in which a torrent ran incomplete between two rechecks. Such a torrent can be removed too early.
+
+To judge a tracker by seed time alone, give it a ratio no torrent reaches, such as `999999999.9`.
+
+- **List every announce host of a tracker.** A torrent is matched on its full announce list, not on the one tracker qBittorrent shows as working, and only by the exact host names in it: never by the tracker's name, a part of a host, or a subdomain. A tracker can announce under several unrelated domains (iPTorrents uses three, and none contains its name), and a torrent with even one host that no rule lists is refused.
+- A host is a bare name: no scheme, port, path, or wildcard, and it stands in one rule only. Never paste an announce URL, because it contains your passkey. Days are a whole number of at least 1, and the ratio is above 0 and written with a decimal point. Any other form stops every command at startup, also while retention is off, with an error that names the variable and the number of the entry but not the value.
+- In an env file or an Unraid field, write the value without quotes. In a shell, put it in single quotes: `|` and `;` are operators there.
+- A torrent that announces to hosts of several rules owes the longest seed time and the highest ratio among them.
+
+### Preview before you enable it
+
+`DRY_RUN` is one switch for orphan cleanup, extraction, and retention. In a container that already runs with `DRY_RUN=false`, retention is live from the first cycle after you set `RETENTION_ENABLED=true`, and that cycle removes every torrent that already qualifies: there is no grace period and no limit per cycle. Preview it first with one dry-run cycle in the running container:
+
+```bash
+docker exec \
+  -e DRY_RUN=true \
+  -e RETENTION_ENABLED=true \
+  -e LOG_LEVEL=INFO \
+  -e RETENTION_RULES='Darkpeers|darkpeers.org|6|1.0' \
+  unraid-cache-cleaner unraid-cache-cleaner scan
+```
+
+Its output shows every decision, and `last-run.json` holds them until the service's next cycle replaces it. An Unraid container installed before this feature does not get the new fields from a template refresh; add the three variables in **Edit Container**.
+
+### What is refused
+
+A torrent that cannot be judged safely is refused, never skipped quietly: each cycle reports it as `refused` with one of these reasons, unless the pass stopped before it had judged them all.
+
+| Reason | What it means |
+| --- | --- |
+| `incomplete` | Its progress is below 100%. A download that has been stalled for a year is never removed |
+| `state '...' is not that of a finished torrent at rest` | qBittorrent is checking its data, or reports an error |
+| `selected size ... is not the total size ...` | Not all of its files were selected for download. qBittorrent calls such a torrent finished and counts its seed time, while its tracker still counts it as incomplete. A torrent with padding files is refused for the same reason, because only its total size includes them |
+| `shares data with ... (hash ...)` | Its content path equals, contains, or sits inside another torrent's, whatever state that one is in. qBittorrent deletes a removed torrent's files even while another torrent still seeds them |
+| `no usable times (...)` | qBittorrent did not say when it was added, when it was last complete or how long it was active, put its completion before the time it was added or in the future, or counts it as active for longer than since it was added. A clock was wrong, or was set forward while qBittorrent ran (as after a start with a dead clock battery), which adds the jump to the active and the seed time for good: remove such a torrent yourself once its tracker shows that it has met its obligation |
+| `no longer in qBittorrent` | It had met its rule, but was removed in qBittorrent while the cycle ran |
+| `tracker list unavailable: ...` | qBittorrent answered the request for its trackers with an error |
+| `no usable announce list` | It lists no tracker besides DHT, PeX, and LSD |
+| `an announce URL has no readable host name` | One of its trackers is not a URL with a plain host name (an IPv6 address, for example) |
+| `announce host in no rule: ...` | One of its trackers is in no rule, so what it asks for is unknown. The host is named |
+| `unreadable ...` | Its seed time or ratio is missing, negative, or not a number, or its progress is outside 0 to 100% |
+
+Shared data has two consequences. Cross-seeded torrents whose content paths are the same or overlap are refused, even once each has met its rule: remove them in qBittorrent yourself, once their trackers show that each has met its obligation. And a multi-file torrent without a top-level folder of its own has the save folder as its content path, so one such torrent makes every other torrent below that folder shared. The check compares the paths qBittorrent reports, and follows symbolic links where they are mounted in the cleaner. It does not see files that two torrents share through symbolic links inside their folders, that two mounts in the qBittorrent container are the same folder, that the files of one torrent have already been moved away with another one that shares them, or a torrent added in the moment between the last look at the list and the removal: a torrent that has met its rule is then removed, and the other one can lose its files. So relocate cross-seeded torrents together, not one after the other.
+
+If it cannot be told where one torrent's data is, any other torrent could share it. The pass then stops before anything is removed, and the report's `errors` names the first such torrent. That happens:
+
+- while qBittorrent moves a torrent to another folder, or looks for its files after a start. The next cycle after that goes on;
+- while qBittorrent lists a torrent with missing files. A restart that cuts a relocation short can leave one half of a cross-seeded pair like that, with its files where the other half is now. Retention stays stopped until you correct its location, start it in qBittorrent once its files are back, or remove it. Do not force a recheck while its files are somewhere else: qBittorrent then starts the torrent over at 0%, retention goes on, and the other half can be removed with the files;
+- when it reports no path for a torrent that has data, and when a path is a loop of links or lies in a folder the cleaner may not enter (below a watch root, that can end the whole cycle instead).
+
+### What a removal does
+
+- `removed` means that qBittorrent accepted the request. It deletes the files itself afterwards, and only its own log says when that fails. If qBittorrent is set to move removed content to the trash, the space is not freed yet.
+- Only the torrent's own files are deleted. What else is in its folder (extracted media, added subtitles) stays, and loses the torrent's protection from the next cycle on: below a watch root it becomes an orphan candidate, and so does a file that only [`PROTECT_SINGLE_FILE_PARENT_DIRS`](#directory-protection-behavior) kept safe beside a single-file torrent. Import what you want to keep first. The pass waits for neither an extraction nor an import: a release that has met its rule is removed even if its archive was deferred or failed to extract in the same cycle, or Radarr/Sonarr has not imported it yet.
+- Every torrent in qBittorrent is judged, also one saved outside `WATCH_PATHS`. `EXCLUDED_GLOBS` and the orphan timers do not hold a removal back. A cycle without a usable watch root stops before retention, though.
+- The figures are qBittorrent's own. They go on counting while a tracker is down, while the server sleeps, or while the tracker has not heard of the torrent, so the tracker may have credited less. A clock that was set forward while qBittorrent ran added the jump to them as well; such a torrent is refused where that shows (`no usable times`), which it does not when the torrent had been stopped for longer than the jump, or was added while the clock was still wrong. The buffer is the margin for the seed time; the ratio has none. qBittorrent also forgets what it had downloaded when it is killed during a download, and when a torrent is removed and added again, while the tracker adds it all up. The ratio it shows can then be higher than the tracker's.
+- All torrents are judged before the first one is removed. A cycle can extract archives for an hour before that, so right before it removes anything, the pass fetches the torrent list again and judges on it once more each torrent that has met its rule. When qBittorrent does not answer, refuses the session (`401`/`403`), or sends no usable new list, the pass stops and removes nothing more: the report's `errors` and an `ERROR` log line name the failure, and the next cycle starts afresh. The orphan cleanup of the same cycle is already recorded by then.
+- A removal that fails is reported as `failed`. Where the request was sent but no answer or a server error came back, the message adds that qBittorrent may have removed the torrent all the same.
+
+### Where the decisions appear
+
+Each decision is a `retention-remove` row with the torrent's content path and size, and a message with its name, the rule and the condition that was met or the reason for the refusal, its hash, qBittorrent's seed time in seconds with `counted`, the part of it that counts, where that is less, and its ratio. A `refused` row can lack `counted` although less counts, as with shared data, so its seed time does not show that the rule is met. A torrent that has not met its rule yet gets no row, only a place in the count.
+
+- `last-run.json` holds the last cycle's rows, and the [Cleanup page](#operations-pages-cleanup-extraction-logs) lists them among the last run's actions. They are not in that page's **Recent actions**, and not on `/actions`, which is the audit of web reclaims. The report's eligible count covers orphan files only.
+- The `actions` table in the state database keeps every cycle's rows. A torrent that stays refused, or would be removed in dry-run mode, adds a row in every cycle, up to 288 a day at the default interval, and nothing prunes the table. If the rows cannot be written there, the report still has them, and its `errors` says that they are missing from the table. The rows are written once the pass has ended: if the container is stopped during a pass, or the report cannot be written either (a full `/config`), look for the `Retention removed` lines in the log.
+- At the default `LOG_LEVEL` the log has a line for each decision (a `WARNING` for a refusal) and one `Retention pass` line with the counts.
 
 <a id="packaging"></a>
 
@@ -764,11 +874,12 @@ Use the [Quick Start](#quick-start-on-unraid). Additional deployment background 
 
 A running container is not proof that cleanup is succeeding. Service mode logs a failed cycle, sleeps for the poll interval, and tries again while the container remains running.
 
-Verify all three:
+Verify all of these:
 
 1. logs contain a recent `Run complete` summary rather than repeating connection or mount errors;
-2. `/config/last-run.json` has a recent timestamp and sensible torrent, watch-root, scanned-file, candidate, and eligible counts; and
-3. dry-run actions match files you genuinely expect to be orphaned.
+2. `/config/last-run.json` has a recent timestamp and sensible torrent, watch-root, scanned-file, candidate, and eligible counts;
+3. dry-run `delete` actions match files you genuinely expect to be orphaned; and
+4. with seeding retention enabled, `would_remove` rows name only torrents whose obligation you know is met, no `retention-remove` row is `failed`, and the report's `errors` is empty: a retention pass that stopped is named there, while the rest of the cycle looks healthy.
 
 The optional `/healthz` route only checks HTTP-listener liveness. It does not validate qBittorrent, Plex, a cleanup cycle, or report freshness.
 
@@ -786,6 +897,7 @@ The optional `/healthz` route only checks HTTP-listener liveness. It does not va
 | Regenerate button is absent, or `POST /api/rescan` returns `503` | Enable actions and provide the web process with `PLEX_URL` and `PLEX_TOKEN` |
 | Hashing is skipped or shows `unhashable` | Verify the exact Plex-path-to-cleaner-path map, media mount, read permission, current file size, regular-file type, and stacked layout |
 | Extraction remains deferred | Check archive age, first volume, integrity, and—in integrated mode—qBittorrent completion state |
+| A finished torrent is never removed by retention | Read its `retention-remove` row in `last-run.json`: for `refused`, look the reason up under [what is refused](#what-is-refused); for `failed`, its message says what went wrong. Without a row it has not met its rule yet (not all of qBittorrent's seed time counts, and a stopped torrent gains none: see [Set the rules](#set-the-rules)), or the pass stopped, which the report's `errors` names |
 | Permission denied | Confirm `/config` and every mutating target are read/write; hashing alone only needs media read access |
 
 <a id="non-destructive-diagnostic-scripts"></a>
@@ -797,10 +909,10 @@ The repository contains five host-side scripts, not copied into the container im
 | Script | Purpose |
 | --- | --- |
 | `inspect-mounts.sh` | Compare cleaner/qBittorrent networks and `/data` host sources |
-| `diagnose-unraid.sh` | Compare current qBittorrent torrents with delete actions in an existing cleanup report |
-| `fresh-check.sh` | Force a fresh dry-run scan and summarize that scan's own result: would-delete count and size, the count and byte total of every eligible row in the state database, files per top-level folder (up to 25; files directly in a watch root count under the root), and the hardlink counts of up to ten sample files (`FRESH_CHECK_LIST=1` prints the full list; the check does not write `last-run.json`); refuses unless the container's configuration resolves `DRY_RUN` to true, stops if the scan fails, and fails when the scan skipped a watch root (missing, not a directory, or not listable) |
+| `diagnose-unraid.sh` | Compare current qBittorrent torrents with the orphan `delete` actions in an existing cleanup report (it does not look at `retention-remove` rows, which name live torrents by design) |
+| `fresh-check.sh` | Force a fresh dry-run scan and summarize that scan's own result: would-delete count and size, the count and byte total of every eligible row in the state database, files per top-level folder (up to 25; files directly in a watch root count under the root), and the hardlink counts of up to ten sample files (`FRESH_CHECK_LIST=1` prints the full list; the check does not write `last-run.json`); refuses unless the container's configuration resolves `DRY_RUN` to true, stops if the scan fails, and fails when the scan skipped a watch root (missing, not a directory, or not listable). With seeding retention enabled its scan includes a dry retention pass, but the script neither summarizes it nor says when it stopped, and that pass is in neither the run report nor the log: for a preview, read those of the service's own cycles |
 | `why-not-eligible.sh` | For candidates that never become eligible: evaluate the grace-window and file-age checks separately per candidate from the state database, and compare each stored mtime with the file's live mtime |
-| `disk-space-audit.sh` | Account for the download pool's space: free space under each watch root of the saved last-run report (mounts are `inspect-mounts.sh`'s job), the cleaner's effective cleanup settings (no credentials or URLs), the last-run report's counts, and from the state database the orphan candidates it tracks (total, eligible now, oldest, largest) and lifetime counts of deleted orphan files, removed empty directories and dry-run previews |
+| `disk-space-audit.sh` | Account for the download pool's space: free space under each watch root of the saved last-run report (mounts are `inspect-mounts.sh`'s job), the cleaner's effective cleanup settings (no credentials or URLs), the last-run report's counts, and from the state database the orphan candidates it tracks (total, eligible now, oldest, largest) and lifetime counts of deleted orphan files, removed empty directories and dry-run previews (not of torrents removed by seeding retention) |
 
 ```bash
 git clone https://github.com/BWBama85/unraid-cache-cleaner.git
@@ -872,13 +984,13 @@ Handled CLI outcomes are generally:
 | `2` | qBittorrent/Plex/`*arr` client error (also used by `argparse` for invalid CLI syntax) |
 | `3` | Runtime failure such as no usable watch root or failure to start standalone web |
 
-Standalone `extract` exits `0` even when archives failed or were deferred; a scheduler should read the `failed` and `deferred` counts in its `Extract complete` log summary. A set with no first volume (only `movie.part02.rar`, say) is dropped during discovery and appears in neither count. Invalid environment values and unexpected errors may exit nonzero with a traceback. Logs are the authoritative detail.
+Standalone `extract` exits `0` even when archives failed or were deferred; a scheduler should read the `failed` and `deferred` counts in its `Extract complete` log summary. A set with no first volume (only `movie.part02.rar`, say) is dropped during discovery and appears in neither count. A `scan` whose retention pass stopped, or whose removals failed, also exits `0`, because its cleanup completed; read the `errors` and any `failed` rows in its report. Invalid environment values and unexpected errors may exit nonzero with a traceback. Logs are the authoritative detail.
 
 See [docs/architecture.md](docs/architecture.md) for component design, [CHANGELOG.md](CHANGELOG.md) for release history, and the [issue tracker](https://github.com/BWBama85/unraid-cache-cleaner/issues) for bugs and feature requests. Do not include API keys, tokens, passwords, or private media paths in public issues.
 
 ## Project Layout
 
-- `src/unraid_cache_cleaner/`: CLI, cleanup planner/service, API clients, extraction, hashing, duplicate analysis/reporting, state, and web/action code
+- `src/unraid_cache_cleaner/`: CLI, cleanup planner/service, seeding retention, API clients, extraction, hashing, duplicate analysis/reporting, state, and web/action code
 - `tests/`: unit and integration-style tests using local fakes and temporary files
 - `docs/architecture.md`: design and failure-model notes
 - `docs/unraid.md`: detailed Unraid deployment and diagnostics
@@ -893,7 +1005,7 @@ See [docs/architecture.md](docs/architecture.md) for component design, [CHANGELO
 - qBittorrent is polled; push events are not used.
 - Plex reports are manual, externally scheduled, or browser-triggered; cleanup polling does not automatically generate them.
 - The web server is intended for a trusted LAN and has no native TLS or multi-user account system.
-- Completed cleanup and media deletes have no quarantine or undo.
+- Completed cleanup, retention, and media deletes have no quarantine or undo.
 - There is no metrics endpoint or Docker health check.
 - The published workflow currently targets Linux/amd64 rather than an explicit multi-platform image.
 

@@ -161,7 +161,7 @@ def _candidates(payload: dict) -> str:
         )
     rows = payload.get("candidates") or []
     if not rows:
-        return '<div class="empty">No orphan candidates. Nothing is waiting to be deleted.</div>'
+        return '<div class="empty">No orphan candidates. No orphan file is waiting to be deleted.</div>'
     count = payload.get("candidate_count", len(rows))
     shown = f"{len(rows)} of {count}" if count > len(rows) else str(count)
     head = f'<p class="sub">{_esc(shown)} candidate(s), oldest first.</p>'
