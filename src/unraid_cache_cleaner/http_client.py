@@ -225,8 +225,9 @@ class JsonHttpClient:
         """Open ``request`` through the opener and return the decoded body.
 
         Every transport failure is normalized onto ``error_class`` via the
-        ``_on_*_error`` hooks. ``HTTPError`` is a subclass of ``URLError`` which
-        is a subclass of ``OSError``, so the ``except`` order is significant.
+        ``_on_*_error`` hooks, and so is a body that is not UTF-8. ``HTTPError``
+        is a subclass of ``URLError`` which is a subclass of ``OSError``, so the
+        ``except`` order is significant.
 
         A transient transport failure — a 5xx response, a connect-phase
         ``URLError``, or a read-phase ``OSError`` (timeout / dropped connection) —
@@ -261,6 +262,11 @@ class JsonHttpClient:
                 # and a retry cannot help.
                 raise self.error_class(
                     f"{self.service_name} URL is invalid (check its host and port)"
+                ) from None
+            except UnicodeDecodeError:
+                # The raw error holds the whole body, which can echo a credential.
+                raise self.error_class(
+                    f"{self.service_name} sent a response that is not UTF-8", status_code=response.status
                 ) from None
             except http.client.HTTPException as exc:
                 # A malformed response (BadStatusLine and the like) quotes the peer's bytes:

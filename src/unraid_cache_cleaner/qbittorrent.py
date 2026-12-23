@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import urllib.parse
 import urllib.request
 from http.cookiejar import CookieJar
@@ -13,8 +14,23 @@ from .http_client import JsonHttpClient
 from .models import TorrentRecord
 
 
+#: qBittorrent's id of one torrent. Its delete call also takes ``all``, and several joined by ``|``.
+_TORRENT_ID = re.compile(r"[0-9a-fA-F]{40}")
+
+
+def _number(value: object) -> Optional[float]:
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _byte_count(value: object) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
 class QbittorrentClientError(RuntimeError):
-    """Raised when qBittorrent cannot be queried safely."""
+    """Raised when qBittorrent cannot be queried safely, or does not accept a removal.
+
+    ``status_code`` is the HTTP status of the answer, ``None`` when there was none to rely on.
+    """
 
     def __init__(self, message: str, *, status_code: Optional[int] = None) -> None:
         super().__init__(message)
@@ -27,7 +43,8 @@ class QbittorrentClient(JsonHttpClient):
     Shares the fail-closed opener + transport taxonomy of
     :class:`~unraid_cache_cleaner.http_client.JsonHttpClient`, but keeps its own
     request flow: a session ``CookieJar``, a ``Referer`` header, form-encoded
-    login POST, plaintext responses, and a one-shot 403 re-authentication.
+    POSTs (login, torrent removal), plaintext responses, and a one-shot 403
+    re-authentication.
     """
 
     service_name = "qBittorrent"
@@ -89,7 +106,12 @@ class QbittorrentClient(JsonHttpClient):
             # response carries one, so a connect/read failure (status_code None)
             # correctly falls through to re-raise.
             if exc.status_code == 403 and allow_reauth and api_path != "/api/v2/auth/login":
-                self.login(force=True)
+                try:
+                    self.login(force=True)
+                except QbittorrentClientError as failed:
+                    # The request itself was refused, and stays so: the login's own status, or its lack
+                    # of one, would say something else about it.
+                    raise QbittorrentClientError(str(failed), status_code=403) from None
                 return self._request(
                     method,
                     api_path,
@@ -170,6 +192,55 @@ class QbittorrentClient(JsonHttpClient):
                     save_path=save_path,
                     content_path=content_path,
                     progress=float(item.get("progress", 0.0)),
+                    ratio=_number(item.get("ratio")),
+                    seeding_time=_number(item.get("seeding_time")),
+                    active_time=_number(item.get("time_active")),
+                    size=_byte_count(item.get("size")),
+                    total_size=_byte_count(item.get("total_size")),
+                    added_at=_number(item.get("added_on")),
+                    completed_at=_number(item.get("completion_on")),
+                    content_path_reported=bool(item.get("content_path")),
                 )
             )
         return torrents
+
+    def fetch_trackers(self, torrent_hash: str) -> tuple[str, ...]:
+        """Return every announce URL of one torrent, qBittorrent's ``** [DHT] **`` entries included.
+
+        The torrent list's ``tracker`` field is no substitute: it holds only the tracker working at
+        that moment. The URLs carry the user's passkey, so an error never quotes the reply.
+        """
+
+        self.login()
+        api_path = "/api/v2/torrents/trackers"
+        try:
+            entries = json.loads(self._request("GET", api_path, params={"hash": torrent_hash}))
+        except (ValueError, RecursionError):
+            entries = None
+        if not isinstance(entries, list) or not all(
+            isinstance(entry, dict) and isinstance(entry.get("url"), str) for entry in entries
+        ):
+            raise self._unexpected_reply(api_path)
+        return tuple(entry["url"] for entry in entries)
+
+    def remove_torrent(self, torrent_hash: str) -> None:
+        """Remove one torrent *and its data*.
+
+        A return means qBittorrent accepted the request, not that the data is gone: it deletes the
+        files afterwards, and it answers the same for a torrent it does not have.
+        """
+
+        if not _TORRENT_ID.fullmatch(torrent_hash):
+            raise QbittorrentClientError("Refusing to remove a torrent without exactly one valid hash")
+        self.login()
+        api_path = "/api/v2/torrents/delete"
+        # qBittorrent keeps the files for any ``deleteFiles`` but ``true``, and answers with an empty
+        # body. Another body is another page, such as a proxy's sign-in form, and nothing was removed.
+        if self._request("POST", api_path, form_data={"hashes": torrent_hash, "deleteFiles": "true"}):
+            raise self._unexpected_reply(api_path)
+
+    @staticmethod
+    def _unexpected_reply(api_path: str) -> QbittorrentClientError:
+        """A 200 answer that is not qBittorrent's. It keeps its status, unlike a lost connection."""
+
+        return QbittorrentClientError(f"qBittorrent sent an unexpected reply from {api_path}", status_code=200)

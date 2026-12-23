@@ -32,7 +32,7 @@ class ClaimResult:
 
 @dataclass(frozen=True)
 class TorrentRecord:
-    """Minimal torrent data needed for cleanup decisions."""
+    """Minimal torrent data needed for cleanup and seeding-retention decisions."""
 
     torrent_hash: str
     name: str
@@ -40,6 +40,20 @@ class TorrentRecord:
     save_path: Path
     content_path: Path
     progress: float = 0.0
+    # What seeding retention judges by (#113). ``None`` is a value the reply does not hold as a
+    # number: unknown, never zero. ``size`` counts the files selected for download, ``total_size`` all.
+    ratio: Optional[float] = None
+    # In seconds. A recheck can add time the torrent was stopped to ``seeding_time``, never to ``active_time``.
+    seeding_time: Optional[float] = None
+    active_time: Optional[float] = None
+    size: Optional[int] = None
+    total_size: Optional[int] = None
+    # Both in epoch seconds. ``completed_at`` is when the last selected file was complete. Selecting more
+    # files of a complete torrent starts it anew, while ``seeding_time`` goes on from where it was.
+    added_at: Optional[float] = None
+    completed_at: Optional[float] = None
+    # ``False`` when the reply gave no content path, and ``content_path`` is a guess from the name.
+    content_path_reported: bool = True
 
 
 @dataclass(frozen=True)

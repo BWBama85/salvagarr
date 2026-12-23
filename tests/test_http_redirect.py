@@ -67,6 +67,20 @@ class HostBoundRedirectHandlerTests(unittest.TestCase):
         self.assertTrue(fp.closed, "closed while the caught exception is still held")
         self.assertIn("malformed location", str(ctx.exception))
 
+    def test_a_redirected_post_is_refused_on_the_same_host_too(self) -> None:
+        import io
+
+        handler = _handler("http://svc:8080")
+        req = urllib.request.Request("http://svc:8080/thing", data=b"a=1", method="POST")
+        for code in (301, 302, 303, 307, 308):
+            with self.subTest(code=code):
+                fp = io.BytesIO(b"")
+                with self.assertRaises(_Boom) as ctx:
+                    handler.redirect_request(req, fp, code, "Moved", {}, "http://svc:8080/relocated")
+                self.assertEqual(ctx.exception.status_code, code)
+                self.assertIn("Svc redirected a POST", str(ctx.exception))
+                self.assertTrue(fp.closed)
+
     def test_rejects_tls_downgrade(self) -> None:
         handler = _handler("https://svc:8080")
         req = urllib.request.Request("https://svc:8080/thing")
