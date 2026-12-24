@@ -129,6 +129,9 @@ def configure_logging(level: str, buffer_lines: int = 0, secrets: Sequence[str] 
     numeric = getattr(logging, level.upper(), logging.INFO)
     logging.basicConfig(level=numeric, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logbuffer.install(buffer_lines, numeric, secrets)
+    # Since Python 3.15 the first traceback reads a library file. Where the first error is that a disk has
+    # failed, the image may be on it, and the reason would be missing from the log. So one is formatted now.
+    logging.Formatter().formatException((RuntimeError, RuntimeError(), None))
 
 
 def run_cleaner(config: Config, command: str) -> int:
