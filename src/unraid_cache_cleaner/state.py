@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Callable, Optional, Sequence, TypeVar
 
-from .extractor import DEFERRED_INCOMPLETE, FAILED, WOULD_EXTRACT
+from .extractor import DEFERRED_INCOMPLETE, FAILED, SKIPPED_PRESENT, WOULD_EXTRACT
 from .models import (
     CLAIM_BUSY,
     CLAIM_DONE,
@@ -62,9 +62,11 @@ CLAIM_TTL_SECONDS = 7200
 _WEB_RECLAIM_LIKE = "web-reclaim:%"
 
 #: The web pages' two newest-first lists: the cleaner's own actions and the web reclaims. Each
-#: names its rows as the partial index it is read from does (``ix_actions_cleanup``,
+#: names its rows as the partial index it is read from does (``ix_actions_cleanup_unskipped``,
 #: ``ix_actions_web_reclaim``), in literals: a bound ``LIKE`` pattern would not match the index.
-_CLEANUP_ROWS = "action IN ('delete', 'rmdir', 'extract')"
+#: The first leaves out skipped extractions (#237): an archive that is extracted already adds one in
+#: every live cycle while it is on disk, and a few such archives would crowd out all the rest.
+_CLEANUP_ROWS = f"action IN ('delete', 'rmdir', 'extract') AND status != '{SKIPPED_PRESENT}'"
 _WEB_RECLAIM_ROWS = f"action LIKE '{_WEB_RECLAIM_LIKE}'"
 _NEWEST = "SELECT path, action, status, size, message, occurred_at{} FROM actions WHERE {} ORDER BY occurred_at DESC, id DESC LIMIT ?"
 
@@ -218,7 +220,7 @@ class CleanupStateReader(_ReadOnlyStore):
 
     Returns ``{"candidates", "candidate_count", "actions"}`` or ``None``: every
     candidate, and the most recent ``delete``, ``rmdir`` and ``extract`` actions (never
-    the web layer's ``web-reclaim:*`` rows).
+    the web layer's ``web-reclaim:*`` rows, nor a skipped extraction).
     """
 
     def __init__(self, db_path: Path, *, limit: int = 200) -> None:
@@ -567,11 +569,14 @@ class StateStore:
             # dashboard (#120) reads on every visit. An index on ``occurred_at`` implicitly
             # carries the rowid (= ``id``), so traversing it in reverse yields ``occurred_at
             # DESC, id DESC`` directly and stops at the ``LIMIT``. It holds the rows of its list
-            # alone: a table can hold few of them among very many others (seeding retention can
-            # add rows in every cycle), and an index over all would be walked to its end. That
-            # one is dropped, as nothing else read it. An existing store changes on the next open.
-            self._connection.execute("DROP INDEX IF EXISTS ix_actions_occurred_at")
-            for name, rows in (("cleanup", _CLEANUP_ROWS), ("web_reclaim", _WEB_RECLAIM_ROWS)):
+            # alone: a table can hold few of them among very many others (seeding retention and
+            # skipped extractions can add rows in every cycle), and an index that holds those too
+            # would be walked to its end. The two that did are dropped, as nothing else read them.
+            # A list whose rows change needs a new name here: an index that has the name already
+            # is kept as it is. An existing store changes on the next open.
+            for replaced in ("occurred_at", "cleanup"):
+                self._connection.execute(f"DROP INDEX IF EXISTS ix_actions_{replaced}")
+            for name, rows in (("cleanup_unskipped", _CLEANUP_ROWS), ("web_reclaim", _WEB_RECLAIM_ROWS)):
                 self._connection.execute(
                     f"CREATE INDEX IF NOT EXISTS ix_actions_{name} ON actions(occurred_at) WHERE {rows}"
                 )

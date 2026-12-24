@@ -200,7 +200,8 @@ and the cleaner's `last-run.json`) publish through `fileio.atomic_write_text` (t
 #### Operations pages and the log buffer (#116-#118)
 
 `/cleanup` joins the cleaner's `last-run.json` with every row of the live `candidates`
-table and the 200 most recent `delete`/`rmdir`/`extract` `actions` rows (`retention-remove` rows are
+table and the 200 most recent `delete`/`rmdir`/`extract` `actions` rows (`retention-remove` rows, and the
+`skipped_present` row that a live cycle adds for each archive it finds already extracted or claimed, are
 left out on purpose and reach the page through the last-run report); each candidate's grace and file-age timers use the same
 two comparisons as `StateStore.get_eligible_candidates`, and a future mtime is flagged
 with its earliest eligible time. `/extraction` merges the `extractions` ledger (which only

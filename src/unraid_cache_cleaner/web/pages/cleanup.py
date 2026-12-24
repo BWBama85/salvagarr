@@ -12,6 +12,9 @@ PATH = "/cleanup"
 API_PATH = "/api/cleanup"
 NAV = NavEntry("Cleanup", PATH, lambda state: operations_of(state) is not None)
 
+#: What the lists of recent actions do not show, here and on the dashboard.
+LEFT_OUT = "Skipped extractions are left out."
+
 
 def _duration(seconds: object) -> str:
     try:
@@ -190,10 +193,10 @@ def _actions(payload: dict) -> str:
         return ""
     rows = payload.get("actions") or []
     if not rows:
-        return '<div class="empty">No cleanup or extraction actions have been recorded yet.</div>'
+        return f'<div class="empty">No orphan-cleanup or extraction actions to list yet. {LEFT_OUT}</div>'
     return (
-        f'<p class="sub">{len(rows)} most recent, newest first. In dry-run mode every cycle '
-        "records the files it would delete.</p>"
+        f'<p class="sub">{len(rows)} most recent orphan-cleanup and extraction action(s), newest first. {LEFT_OUT} '
+        "In dry-run mode every cycle records the files it would delete.</p>"
         "<table><thead><tr><th>Time (UTC)</th><th>Action</th><th>Status</th><th>Size</th>"
         "<th>Path</th><th>Detail</th></tr></thead>"
         f"<tbody>{''.join(_action_row(row) for row in rows)}</tbody></table>"

@@ -159,16 +159,13 @@ def _headlines(payload: dict) -> str:
 
 
 def _ledger(payload: dict) -> str:
-    ledger, activity, (no_orphans, no_copies) = payload["ledger"], payload["activity"], _uncounted(payload)
+    ledger, (no_orphans, no_copies) = payload["ledger"], _uncounted(payload)
     notes = [f"{no_orphans}, so orphaned files are not counted."] if no_orphans else []
     if no_copies:
         notes.append(f"{no_copies}, so redundant copies are not counted.")
     if ledger["empty"]:
         if len(notes) < 2:
             notes.insert(0, "Scanned, and there is no space to give back.")
-        elif payload["cleanup"]["available"] and not (activity["rows"] or activity["history_locked"]):
-            # There is no run report, and the record can be read and holds no trace of a cycle or a reclaim.
-            notes.insert(0, "Nothing scanned yet.")
         return f'<div class="empty">{" ".join(notes)}</div>'
 
     bar, rows = [], []
@@ -215,12 +212,14 @@ def _activity(payload: dict) -> str:
         more += " Reclaims are left out here, because that history is locked."
     if activity["rows"]:
         return (
-            f'<p class="sub">The newest {kinds} actions. {more}</p>'
+            f'<p class="sub">The newest {kinds} actions. {cleanup_page.LEFT_OUT} {more}</p>'
             "<table><thead><tr><th>When</th><th>What</th><th>Size</th></tr></thead>"
             f'<tbody>{"".join(_activity_row(payload["now"], row) for row in activity["rows"])}</tbody></table>'
         )
     # Seeding retention's own removals are not among these kinds, so the sentence names what it is about.
-    found = f"No {kinds.replace(' and ', ' or ')} actions recorded yet." if activity["available"] else "No action history is available."
+    found = "No action history is available."
+    if activity["available"]:
+        found = f"No {kinds.replace(' and ', ' or ')} actions to list yet. {cleanup_page.LEFT_OUT}"
     return f'<div class="empty">{found} {more}</div>'
 
 
@@ -230,8 +229,8 @@ def render_dashboard_html(payload: dict, *, nav: Optional[NavItems] = None) -> s
     body: List[str] = ["<h1>Dashboard</h1>", _mode(payload)]
     if payload["first_run"]:
         body.append(
-            '<div class="empty">Nothing is recorded yet. This page fills in once the cleaner has finished its '
-            "first cycle. If it stays empty, compare the qBittorrent address and login and the download "
+            '<div class="empty">There is nothing to show yet. This page fills in once the cleaner has finished '
+            "a cycle. If it stays empty, compare the qBittorrent address and login and the download "
             f'folder with the <a href="{_QUICK_START}">Quick Start</a>. Duplicates appear once '
             "<code>plex-duplicates</code> has written its first report.</div>"
         )

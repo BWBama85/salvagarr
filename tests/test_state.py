@@ -15,8 +15,8 @@ from unraid_cache_cleaner.extractor import CLAIM_BUSY, CLAIM_DONE, CLAIM_NEW
 from unraid_cache_cleaner.models import ActionRecord
 from unraid_cache_cleaner.state import (
     _CLEANUP_ROWS,
-    _NEWEST,
     _WEB_RECLAIM_ROWS,
+    CleanupStateReader,
     HashCache,
     StateStore,
     WebActionHistoryReader,
@@ -572,23 +572,55 @@ class WebActionHistoryReaderTests(unittest.TestCase):
         self.assertTrue(all(r is not None for r in results))
 
     def test_each_newest_first_list_is_read_from_an_index_of_its_own_rows(self) -> None:
+        lists = {"ix_actions_cleanup_unskipped": _CLEANUP_ROWS, "ix_actions_web_reclaim": _WEB_RECLAIM_ROWS}
         StateStore(self.db)._connection.close()
         conn = sqlite3.connect(self.db)
-        with conn:  # as an earlier version left it
-            conn.execute("DROP INDEX ix_actions_cleanup")
+        with conn:  # as earlier versions left it
+            conn.execute("DROP INDEX ix_actions_cleanup_unskipped")
             conn.execute("CREATE INDEX ix_actions_occurred_at ON actions(occurred_at)")
+            conn.execute(
+                "CREATE INDEX ix_actions_cleanup ON actions(occurred_at) WHERE action IN ('delete', 'rmdir', 'extract')"
+            )
         StateStore(self.db)._connection.close()
-        # PRAGMA index_list columns: (seq, name, unique, origin, partial).
-        partial = {row[1]: row[4] for row in conn.execute("PRAGMA index_list('actions')")}
-        plans = {
-            name: [row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + _NEWEST.format("", rows), (10,))]
-            for name, rows in (("ix_actions_cleanup", _CLEANUP_ROWS), ("ix_actions_web_reclaim", _WEB_RECLAIM_ROWS))
-        }
-        conn.close()
-        self.assertNotIn("ix_actions_occurred_at", partial)
-        for index, plan in plans.items():
-            self.assertEqual((partial[index], len(plan)), (1, 1), plan)  # one step: nothing is sorted
+        indexes = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'actions'"))
+        self.assertEqual({"ix_actions_occurred_at", "ix_actions_cleanup"} & set(indexes), set())
+        for reader, (index, rows) in zip((CleanupStateReader(self.db), self._reader()), lists.items()):
+            ran: list[str] = []
+            reader()  # opens the connection
+            reader._conn.set_trace_callback(ran.append)
+            reader()
+            reader._conn.close()
+            [statement] = [sql for sql in ran if " FROM actions " in sql]
+            plan = [row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + statement)]
+            self.assertTrue(indexes[index].endswith(f"actions(occurred_at) WHERE {rows}"), indexes[index])
+            self.assertEqual(len(plan), 1, plan)  # one step: nothing is sorted
             self.assertIn(index, plan[0])
+        conn.close()
+
+
+class CleanupStateReaderTests(unittest.TestCase):
+    """The recent actions that the cleanup page and the dashboard list (#116, #237)."""
+
+    def test_the_newest_other_actions_are_found_however_many_extractions_were_skipped(self) -> None:
+        others = [
+            ("delete", "deleted"), ("delete", "missing"), ("delete", "failed"), ("delete", "would_delete"),
+            ("rmdir", "deleted"), ("extract", "extracted"), ("extract", "would_extract"),
+            ("extract", "deferred_incomplete"), ("extract", "failed"),
+        ]
+        limit = len(others) - 1
+        skipped = [
+            ActionRecord(Path(f"/data/{n}.rar"), "extract", "skipped_present", 0, message)
+            for n in range(limit) for message in ("already extracted", "claimed by another run")
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            store = StateStore(Path(folder) / "state.sqlite3")
+            reader = CleanupStateReader(store.db_path, limit=limit)
+            for cycle, (action, status) in enumerate(others):  # one cycle's rows carry one time
+                store.record_actions([ActionRecord(Path(f"/data/{cycle}.rar"), action, status), *skipped], cycle)
+            actions = reader()["actions"]
+            reader._conn.close()
+            store._connection.close()
+        self.assertEqual([(row["action"], row["status"]) for row in actions], others[:0:-1])
 
 
 class HashCacheTests(unittest.TestCase):
