@@ -24,7 +24,9 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # for a run by module name
 
+from _failing_lookup import failing_lookup
 from unraid_cache_cleaner.arr import ArrClientError
 from unraid_cache_cleaner.config import Config
 from unraid_cache_cleaner.web_rescan import ReportRescanService, RescanStatus
@@ -538,6 +540,43 @@ class FilesystemTests(unittest.TestCase):
             self.assertEqual(response.results[0].status, "refused")
             self.assertIn("escapes", response.results[0].message)
             self.assertEqual(deleter.calls, [])
+
+    def test_a_link_out_of_the_root_that_fails_is_refused(self) -> None:
+        # Taken for a plain folder, the link would hide that the file lies outside the media root.
+        for calls in (("readlink",), ("readlink", "stat", "lstat")):
+            with self.subTest(calls=calls), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                media_root = base / "media"
+                media_root.mkdir()
+                outside = base / "outside" / "old.mkv"
+                outside.parent.mkdir()
+                outside.write_bytes(b"xxxxx")
+                os.symlink(outside.parent, media_root / "movie")
+                keeper = _keeper()
+                group = _group([keeper, _copy("/plex/movie/old.mkv", 5, media_id=21, association="untracked")], keeper=keeper)
+                config = _config(web_media_path_map=((Path("/plex"), media_root),))
+                service = _service(_report([group]), config=config, deleter=os.unlink)
+                with failing_lookup(media_root / "movie", calls=calls):
+                    response = _reclaim(service)
+                self.assertEqual(response.results[0].status, "refused")
+                self.assertIn("cannot tell whether the file is inside the media root", response.results[0].message)
+                self.assertTrue(outside.exists())
+
+    def test_links_that_stay_inside_the_root_are_followed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            library = Path(tmp) / "library"
+            (library / "films").mkdir(parents=True)
+            real = library / "films" / "old.mkv"
+            real.write_bytes(b"xxxxx")
+            os.symlink(library / "films", library / "movie")
+            media_root = Path(tmp) / "media"
+            os.symlink(library, media_root)  # the root itself is a link as well
+            keeper = _keeper()
+            group = _group([keeper, _copy("/plex/movie/old.mkv", 5, media_id=21, association="untracked")], keeper=keeper)
+            config = _config(web_media_path_map=((Path("/plex"), media_root),))
+            response = _reclaim(_service(_report([group]), config=config, deleter=os.unlink))
+            self.assertEqual(response.results[0].status, "deleted")
+            self.assertFalse(real.exists())
 
     def test_longest_prefix_wins(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
