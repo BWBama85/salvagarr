@@ -33,7 +33,7 @@ It posts to the operator's Discord and raises an Unraid notification. Exit 1 mea
 - PR review: codex
 - Release: see `.claude/skills/release/SKILL.md`
 - Issues: planned
-- Setup: 3
+- Setup: 4
 
 ### Lessons
 

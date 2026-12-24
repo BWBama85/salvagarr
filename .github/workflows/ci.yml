@@ -14,7 +14,53 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  tested:
+    # On a push to the default branch: has this workflow already passed this exact tree, for the
+    # pull request that merged it? Only a proven yes skips the suites.
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      skip: ${{ steps.find.outputs.skip }}
+    steps:
+      - id: find
+        continue-on-error: true
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN: ${{ github.run_id }}
+        run: |
+          skip=false
+          if tree=$(gh api "repos/$REPO/commits/$SHA" --jq .commit.tree.sha) && [ -n "$tree" ] &&
+             wf=$(gh api "repos/$REPO/actions/runs/$RUN" --jq .workflow_id) && [ -n "$wf" ] &&
+             heads=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '.[] | select(.merged_at != null) | .head.sha'); then
+            for head in $heads; do
+              runs=$(gh api "repos/$REPO/actions/workflows/$wf/runs?event=pull_request&status=success&head_sha=$head" --jq '.workflow_runs[].id') || continue
+              for run in $runs; do
+                # A run tests its head merged into a base, and its record holds only the head. The
+                # name of its checkout step says which merge commit that was.
+                commit=$(gh api "repos/$REPO/actions/runs/$run/jobs?per_page=100" \
+                  --jq 'first(.jobs[].steps[]?.name | select(test("^Check out [0-9a-f]{40}$")) | .[10:])') || continue
+                [ -n "$commit" ] && [ "$(gh api "repos/$REPO/commits/$commit" --jq .commit.tree.sha)" = "$tree" ] || continue
+                echo "The tree of $SHA is the tree of $commit, which this workflow passed in run $run. The suites do not run again."
+                skip=true
+                break 2
+              done
+            done
+          fi
+          [ "$skip" = true ] || echo "No passed run of this workflow covers the tree of $SHA: the suites run in full."
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+
   test:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -28,7 +74,7 @@ jobs:
           - "3.15"
 
     steps:
-      - name: Check out code
+      - name: Check out ${{ github.sha }}
         uses: actions/checkout@v6
 
       - name: Set up Python
