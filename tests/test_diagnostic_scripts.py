@@ -34,6 +34,8 @@ SCRIPTS = REPO / "scripts"
 # The read-only reports: every one makes the same promises (read-only, no secret
 # or unrequested path shown, a deadline), checked by the shared tests below.
 READERS = ("why-not-eligible.sh", "disk-space-audit.sh")
+# The cleaner's package in an image from before the rename to Salvagarr, and in one from after it.
+PACKAGE_NAMES = ("unraid_cache_cleaner", "salvagarr")
 
 FAKE_DOCKER = """#!{python}
 import os, re, subprocess, sys
@@ -882,9 +884,10 @@ class DiagnosticScriptTests(unittest.TestCase):
         workdir = self.tmp / "workdir-zq"
         workdir.mkdir()
         marker = self.tmp / "shadow-loaded"
-        (workdir / "unraid_cache_cleaner.py").write_text(
-            f"open({str(marker)!r}, 'w').close()\nraise ImportError('shadow module')\n"
-        )
+        for name in PACKAGE_NAMES:
+            (workdir / f"{name}.py").write_text(
+                f"open({str(marker)!r}, 'w').close()\nraise ImportError('shadow module')\n"
+            )
         cases = [(script, {}) for script in READERS] + [("fresh-check.sh", {"WATCH_PATHS": str(self.data)})]
         for script, extra in cases:
             with self.subTest(script=script):
@@ -893,6 +896,90 @@ class DiagnosticScriptTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertFalse(marker.exists(), result.stdout + result.stderr)
                 self.assertNotIn("shadow module", result.stdout + result.stderr)
+
+    def image(self, package: str | None, *, without: str = "") -> Path:
+        """A site directory that has the cleaner's package under this name only, or has none."""
+        site = Path(tempfile.mkdtemp(prefix="image-", dir=self.tmp))
+        if package:
+            shutil.copytree(
+                REPO / "src" / "unraid_cache_cleaner", site / package,
+                ignore=shutil.ignore_patterns("__pycache__", without),
+            )
+        # CI installs this checkout into its interpreter, so it is taken off the path here. The
+        # clock and the free space stand still, so that two runs can print the same.
+        (site / "sitecustomize.py").write_text(
+            "import os, sys, time\n"
+            f"sys.path[:] = [p for p in sys.path if p == {str(site)!r} or not any(\n"
+            f"    os.path.isdir(os.path.join(p, name)) for name in {PACKAGE_NAMES!r})]\n"
+            "time.time = lambda: 1_800_000_000.0\n"
+            "os.fstatvfs = lambda fd: os.statvfs_result((4096, 4096, 9000, 5000, 4000, 0, 0, 0, 0, 255))\n"
+        )
+        found = subprocess.run(
+            [sys.executable, "-c", "import sys; from importlib.util import find_spec\n"
+                                   "print(*(name for name in sys.argv[1:] if find_spec(name)))", *PACKAGE_NAMES],
+            env={"PYTHONPATH": str(site)}, cwd=self.tmp, capture_output=True, text=True, check=True,
+        ).stdout.split()
+        self.assertEqual(found, [package] if package else [], "the image does not have the packages it should")
+        return site
+
+    def test_scripts_print_the_same_for_an_image_from_before_and_after_the_rename(self) -> None:
+        date = self.tmp / "bin" / "date"
+        date.write_text("#!/bin/sh\necho today\n")
+        date.chmod(0o755)
+        orphan = self.data / "rel" / "a.mkv"
+        orphan.parent.mkdir()
+        orphan.write_bytes(b"x" * 5)
+        os.utime(orphan, (1, 1))
+        StateStore(self.state)._connection.close()
+        self.seed_candidate(orphan, size=5, mtime=1, first_seen=1)
+        (self.config / "last-run.json").write_text(json.dumps({
+            "started_at": 1, "finished_at": 1, "dry_run": True, "watch_roots": [str(self.data)],
+            "torrent_count": 0, "protected_dir_count": 0, "tracked_file_count": 0, "scanned_file_count": 1,
+            "orphan_candidate_count": 1, "eligible_count": 1, "actions": [], "warnings": [], "errors": [],
+        }))
+        images = [self.image(name) for name in PACKAGE_NAMES]
+        cases = {
+            "fresh-check.sh": "would delete: 1 files, 5 bytes",
+            "disk-space-audit.sh": "eligible right now:        1  totalling 5.00 B",
+            "why-not-eligible.sh": "passing BOTH (eligible):    1",
+        }
+        for script, line in cases.items():
+            with self.subTest(script=script):
+                before, after = (
+                    self.run_script(script, PYTHONPATH=str(image), WATCH_PATHS=str(self.data)) for image in images
+                )
+
+                self.assertEqual(before.returncode, 0, before.stdout + before.stderr)
+                self.assertIn(line, before.stdout)
+                self.assertEqual(
+                    (after.returncode, after.stdout, after.stderr), (before.returncode, before.stdout, before.stderr)
+                )
+
+    def test_scripts_name_both_packages_when_a_container_has_neither(self) -> None:
+        image = self.image(None)
+        for script in (*READERS, "fresh-check.sh"):
+            with self.subTest(script=script):
+                result = self.run_script(script, PYTHONPATH=str(image), WATCH_PATHS=str(self.data))
+
+                output = result.stdout + result.stderr
+                self.assertNotEqual(result.returncode, 0, output)
+                named = [line for line in output.splitlines() if "unraid_cache_cleaner" in line]
+                self.assertEqual(len(named), 1, output)
+                self.assertIn("neither salvagarr nor", named[0])
+                self.assertNotIn("Traceback", output)
+
+    def test_scripts_do_not_deny_a_package_that_is_there_but_does_not_match(self) -> None:
+        for name in PACKAGE_NAMES:
+            image = self.image(name, without="config.py")
+            for script in (*READERS, "fresh-check.sh"):
+                with self.subTest(package=name, script=script):
+                    result = self.run_script(script, PYTHONPATH=str(image), WATCH_PATHS=str(self.data))
+
+                    output = result.stdout + result.stderr
+                    self.assertNotEqual(result.returncode, 0, output)
+                    self.assertRegex(output, r"package does not (match the script|load) \(ModuleNotFoundError\)")
+                    self.assertNotIn("no cleaner package", output)
+                    self.assertNotIn("Traceback", output)
 
     def test_readers_write_no_bytecode(self) -> None:
         site = self.tmp / "site"
@@ -2093,9 +2180,11 @@ class DiagnosticScriptTests(unittest.TestCase):
 
     def test_readers_name_no_package_file_when_the_package_does_not_match(self) -> None:
         cases = (
-            # The installed package lacks the name the readers import; the error's text names
-            # the module's file.
-            ("ImportError", "import unraid_cache_cleaner.config as config\ndel config.Config\n"),
+            # The installed package lacks a name that its configuration imports; the error's
+            # text names the module's file.
+            ("ImportError", "import unraid_cache_cleaner.retention as retention\ndel retention.parse_rules\n"),
+            # It lacks the name the readers take.
+            ("AttributeError", "import unraid_cache_cleaner.config as config\ndel config.Config\n"),
             # An older Config without the constructor the readers call.
             ("AttributeError", "from unraid_cache_cleaner.config import Config\ndel Config.from_env\n"),
         )

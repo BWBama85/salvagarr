@@ -54,12 +54,19 @@ fi
 # can point at a download folder) and PYTHON* variables never decide what is imported.
 docker exec -i "${cid}" python3 -I - <<'PY'
 import os, sys
+from importlib import import_module
+from importlib.util import find_spec
 # Characters the output stream cannot encode are escaped, never fatal.
 sys.stdout.reconfigure(errors="backslashreplace")
 sys.stderr.reconfigure(errors="backslashreplace")
 try:
-    from unraid_cache_cleaner import config as config_module
-    from unraid_cache_cleaner.config import Config
+    # In an image from before the rename to Salvagarr the package has its old name.
+    package = next((name for name in ("salvagarr", "unraid_cache_cleaner") if find_spec(name)), None)
+    if package is None:
+        print("REFUSING TO RUN: no cleaner package in this container, neither salvagarr nor unraid_cache_cleaner.")
+        sys.exit(1)
+    config_module = import_module(f"{package}.config")
+    Config = config_module.Config
 except Exception as exc:
     print(f"REFUSING TO RUN: the cleaner package does not load ({type(exc).__name__}).")
     sys.exit(1)
@@ -106,20 +113,25 @@ os.environ["DRY_RUN"] = "true"
 sys.stdout.reconfigure(errors="backslashreplace")
 sys.stderr.reconfigure(errors="backslashreplace")
 from collections import Counter
+from importlib import import_module
+from importlib.util import find_spec
 from pathlib import Path
 
 # Log records are not shown: they can carry the qBittorrent URL.
 logging.disable(logging.CRITICAL)
 try:
-    from unraid_cache_cleaner.cli import configure_logging
-    from unraid_cache_cleaner.config import Config
-    from unraid_cache_cleaner import extractor as extractor_module
-    from unraid_cache_cleaner import service as service_module
-    from unraid_cache_cleaner.extractor import Extractor
-    from unraid_cache_cleaner.models import CandidateRecord
-    from unraid_cache_cleaner.qbittorrent import QbittorrentClient
-    from unraid_cache_cleaner.service import CleanerService
-    from unraid_cache_cleaner.state import StateExtractionLedger, StateStore
+    # The package that the check above took, chosen in the same way.
+    package = "salvagarr" if find_spec("salvagarr") else "unraid_cache_cleaner"
+    configure_logging = import_module(f"{package}.cli").configure_logging
+    Config = import_module(f"{package}.config").Config
+    extractor_module = import_module(f"{package}.extractor")
+    service_module = import_module(f"{package}.service")
+    state_module = import_module(f"{package}.state")
+    Extractor = extractor_module.Extractor
+    CandidateRecord = import_module(f"{package}.models").CandidateRecord
+    QbittorrentClient = import_module(f"{package}.qbittorrent").QbittorrentClient
+    CleanerService = service_module.CleanerService
+    StateExtractionLedger, StateStore = state_module.StateExtractionLedger, state_module.StateStore
     create_directories = Config.ensure_directories
     # The service functions the skipped-root recording below wraps.
     _filter = CleanerService._filter_existing_roots

@@ -83,6 +83,8 @@ def _timed_out():
 _watchdog = threading.Timer(RUN_DEADLINE, _timed_out)
 _watchdog.daemon = True
 _watchdog.start()
+from importlib import import_module
+from importlib.util import find_spec
 from pathlib import Path
 # Characters the output stream cannot encode are escaped, never fatal.
 sys.stdout.reconfigure(errors="backslashreplace", line_buffering=True)
@@ -103,7 +105,11 @@ def decode_text(raw):
         return Undecodable()
 
 try:
-    from unraid_cache_cleaner.config import Config
+    # In an image from before the rename to Salvagarr the package has its old name.
+    package = next((name for name in ("salvagarr", "unraid_cache_cleaner") if find_spec(name)), None)
+    if package is None:
+        sys.exit("ABORT: no cleaner package in this container, neither salvagarr nor unraid_cache_cleaner.")
+    Config = import_module(f"{package}.config").Config
     # from_env() would create the configured directories; a read-only report must not.
     Config.ensure_directories = lambda self: None
     config = Config.from_env()
