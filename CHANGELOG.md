@@ -1,11 +1,44 @@
 # Changelog
 
-All notable changes to `unraid-cache-cleaner` are documented here. This project
+All notable changes to Salvagarr, called `unraid-cache-cleaner` up to `v1.2.0`, are documented here. This project
 follows [Semantic Versioning](https://semver.org/); the first tagged release
 will be `v1.0.0`. Releases are cut with the `/release` skill
 (`.claude/skills/release/`), which prepends each version's section below.
 
 <!-- release sections are inserted below this line, newest first -->
+
+## [Unreleased]
+
+### Renamed to Salvagarr
+
+`unraid-cache-cleaner` is called **Salvagarr** now (#121). A container that is already installed
+goes on running, but it gets no more updates until it uses the new image.
+
+**To move an installed container,** back up `/config`, then change its image to
+`ghcr.io/bwbama85/salvagarr:latest`, or to a release tag newer than `v1.2.0`, and keep everything
+else. On Unraid, edit the container you have and change **Repository**; its settings stay. Do not
+add a container from the new template beside it: two cleaners must never share a `/config`
+folder. The README has [the steps](https://github.com/BWBama85/salvagarr#move-an-installed-container).
+
+- **Image:** new images appear only at `ghcr.io/bwbama85/salvagarr`. The releases up to `v1.2.0`
+  stay at `ghcr.io/bwbama85/unraid-cache-cleaner`, exist only there, and are verified under the
+  old name.
+- **Command:** `salvagarr`. The old name, `unraid-cache-cleaner`, still works as an alias, and
+  `v3.0.0` removes it.
+- **Log names:** the loggers are called `salvagarr.*` instead of `unraid_cache_cleaner.*`, in the log
+  and on the Logs page. Adjust whatever filters by them.
+- **Unraid template:** it is `contrib/salvagarr.xml` now. Its `/config` folder is still
+  `/mnt/user/appdata/unraid-cache-cleaner`, so an earlier install finds its state there.
+- **On the network:** qBittorrent, Plex, Radarr and Sonarr see the User-Agent `salvagarr/<version>`,
+  and the web interface answers as `salvagarr-web`.
+- **Unchanged:** every environment variable, the files in `/config`, the `.uncc-reclaim` suffix of
+  staged files, and the `ucc_session` cookie.
+- **Diagnostic scripts:** update your copy with the image. `fresh-check.sh`, `disk-space-audit.sh`
+  and `why-not-eligible.sh` of `v1.2.0` do not run against the new image, while the new ones also
+  take the image of `v1.2.0`. All five still look for a container called `unraid-cache-cleaner`
+  unless you name yours.
+- **Contributors:** the package is `salvagarr`, in `src/salvagarr/`. The README's steps also cover a
+  clone and what was installed from it.
 
 ## [1.2.0] - 2026-12-22
 

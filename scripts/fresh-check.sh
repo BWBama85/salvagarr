@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Force a fresh dry-run of unraid-cache-cleaner against the CURRENT qBittorrent
+# Force a fresh dry-run of Salvagarr against the CURRENT qBittorrent
 # torrent list, show what it would delete, and show the hardlink counts of a
 # sample, so you can see whether another name holds the same data.
 #
@@ -41,8 +41,8 @@ if [[ "${cid}" =~ ^[0-9a-f]{64}$ ]]; then
 fi
 if [ "${state}" != "true" ]; then
   echo "ERROR: container '${CONTAINER}' is not running (state: ${state})."
-  echo "Start it on the Docker tab, then re-run this script."
-  echo "If the name differs:  CONTAINER=<name> bash ${0##*/}"
+  echo "If yours has another name ('docker ps -a' lists them):  CONTAINER=<name> bash ${0##*/}"
+  echo "Otherwise start it on the Docker tab, then re-run this script."
   exit 1
 fi
 
@@ -96,7 +96,7 @@ fi
 
 echo
 echo "== running a fresh scan (dry-run forced) =="
-# One in-container process runs the scan exactly as `unraid-cache-cleaner scan`
+# One in-container process runs the scan exactly as `salvagarr scan`
 # builds it and summarizes the RunReport that scan returns, so the summary can
 # never come from an older or another process's last-run.json. The scan's log
 # output and exception text are not shown: they can carry the configured
@@ -458,6 +458,7 @@ if [ "${rc}" -ne 0 ]; then
   echo "== FAILED (exit ${rc}); see the message above =="
   if [ "${rc}" -eq 3 ]; then
     echo "To see the scan's own error, run it yourself (its output can include the qBittorrent URL):"
+    # The command's old name: the only one in an image from before the rename, an alias in a later one.
     echo "  docker exec -e DRY_RUN=true ${CONTAINER} unraid-cache-cleaner scan"
   fi
   exit "${rc}"

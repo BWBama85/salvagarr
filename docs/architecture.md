@@ -82,7 +82,7 @@ The health verdict: `ok`, `degraded` or `unknown`, for the last cleanup cycle, f
 
 ## Plex duplicate reporting
 
-A separate, **read-only** capability that reports reclaimable disk space from duplicate media. It never deletes. Run it with `unraid-cache-cleaner plex-duplicates`.
+A separate, **read-only** capability that reports reclaimable disk space from duplicate media. It never deletes. Run it with `salvagarr plex-duplicates`.
 
 ### `plex.py`
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Audit WHY the download drive is full and what unraid-cache-cleaner is (or is
+# Audit WHY the download drive is full and what Salvagarr is (or is
 # not) reclaiming.
 #
 # Answers, in order:
@@ -40,7 +40,7 @@ if ! [[ "${CONTAINER}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
 fi
 
 echo "=============================================="
-echo " unraid-cache-cleaner :: disk space audit"
+echo " Salvagarr :: disk space audit"
 echo " container: ${CONTAINER}"
 echo " date:      $(date)"
 echo "=============================================="

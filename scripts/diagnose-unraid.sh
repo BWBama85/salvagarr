@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Diagnose whether unraid-cache-cleaner is about to delete files that still
+# Diagnose whether Salvagarr is about to delete files that still
 # belong to live qBittorrent torrents.
 #
 # The qBittorrent URL is usually a Docker DNS name (e.g. http://qbittorrent:8080)
@@ -20,11 +20,11 @@ set -euo pipefail
 
 CONTAINER="${CONTAINER:-unraid-cache-cleaner}"
 
-echo "== unraid-cache-cleaner diagnosis =="
+echo "== Salvagarr diagnosis =="
 echo "container: ${CONTAINER}"
 echo
 
-if ! docker inspect "${CONTAINER}" >/dev/null 2>&1; then
+if ! docker inspect --type container "${CONTAINER}" >/dev/null 2>&1; then
   echo "ERROR: container '${CONTAINER}' not found."
   echo "Run 'docker ps' to find the name, then re-run as:"
   echo "  CONTAINER=<name> bash ${0##*/}"
@@ -104,7 +104,7 @@ opener = urllib.request.build_opener(
     HostBoundRedirectHandler(parsed.hostname, parsed.scheme == "https"),
     urllib.request.HTTPSHandler(context=ctx),
 )
-opener.addheaders = [("Referer", url), ("User-Agent", "uccc-diagnose/1.0")]
+opener.addheaders = [("Referer", url), ("User-Agent", "salvagarr-diagnose/1.0")]
 
 
 def qb_open(*args, **kwargs):

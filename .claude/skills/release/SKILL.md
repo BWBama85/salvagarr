@@ -1,6 +1,6 @@
 ---
 name: release
-description: Cut a versioned release of unraid-cache-cleaner. Bumps the version, updates CHANGELOG.md, commits + tags vX.Y.Z on main, pushes, creates the GitHub Release, and surfaces the GHCR publish run.
+description: Cut a versioned release of Salvagarr. Bumps the version, updates CHANGELOG.md, commits + tags vX.Y.Z on main, pushes, creates the GitHub Release, and surfaces the GHCR publish run.
 argument-hint: '[patch|minor|major] [--auto-changelog] | --version vX.Y.Z | --dry-run [patch|minor|major]'
 allowed-tools: Bash, Read, Write, Edit
 user-invocable: true
@@ -8,7 +8,7 @@ user-invocable: true
 
 # /release
 
-Cut a versioned release of `unraid-cache-cleaner` end-to-end and surface the resulting GHCR publish run.
+Cut a versioned release of Salvagarr end-to-end and surface the resulting GHCR publish run.
 
 > **Bespoke, not ported.** getrich's `release` skill drives `git-cliff` + `cliff.toml` + `scripts/release.mjs` + a deploy workflow — none of which exist here. This is a from-scratch rewrite: **stdlib-only, `gh`/`git` directly**, no changelog engine, no deploy step. Only the portable ideas were kept (preflight, release-goal gate, authored notes discipline, milestone roll, fix-forward safety).
 
@@ -189,6 +189,8 @@ cat /tmp/changelog-section-$NUMERIC.md   # review before inserting
 Treat the output as a **draft**: the `### Highlights` block carries a `<!-- First-pass draft … -->` reminder — tighten it into a real narrative (and delete the reminder) before committing. The helper emits the exact `## [X.Y.Z]` / `### Highlights` / `### Changes` headings the [release-note extraction](#create-the-github-release) below depends on; leave those intact.
 
 Insert the section (authored or drafted) with the Write/Edit tools **directly below the `<!-- release sections are inserted below this line, newest first -->` marker** in `CHANGELOG.md` (i.e. under the `# Changelog` preamble, above any prior version section) so newest stays first and the header preamble is preserved.
+
+If there is an `## [Unreleased]` section, its notes ship with this version: move them into the new section, below `### Highlights`, and remove the `## [Unreleased]` heading. The [release-note extraction](#create-the-github-release) reads the version's own section alone, so notes left under the old heading would be missing from the GitHub Release.
 
 On a `--dry-run`, write the section but do not commit — inspect `git diff`, then discard or re-run for real.
 

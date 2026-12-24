@@ -20,6 +20,9 @@
 # Usage (on the Unraid server):
 #   bash why-not-eligible.sh
 #   SHOW_PATHS=1 bash why-not-eligible.sh   # also show stored paths (see the README)
+#
+# Override the container name if yours differs:
+#   CONTAINER=<name> bash why-not-eligible.sh
 
 set -uo pipefail
 # Only an unset CONTAINER selects the default; an empty one is refused below.
@@ -34,6 +37,13 @@ fi
 echo "== why are candidates never eligible? =="
 echo "container: ${CONTAINER}   date: $(date)"
 echo
+
+if ! docker inspect --type container "${CONTAINER}" >/dev/null 2>&1; then
+  echo "ERROR: container '${CONTAINER}' not found."
+  echo "Run 'docker ps' to find the name, then re-run as:"
+  echo "  CONTAINER=<name> bash ${0##*/}"
+  exit 1
+fi
 
 # python3 -I: isolated mode, so the container's working directory (which an operator
 # can point at a download folder) and PYTHON* variables never decide what is imported.
