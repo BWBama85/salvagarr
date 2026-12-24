@@ -118,10 +118,16 @@ _watchdog.start()
 # written out as it is printed, so a process killed later (out of memory) keeps it.
 sys.stdout.reconfigure(errors="backslashreplace", line_buffering=True)
 sys.stderr.reconfigure(errors="backslashreplace")
+from importlib import import_module
+from importlib.util import find_spec
 from pathlib import Path
 
 try:
-    from unraid_cache_cleaner.config import Config
+    # In an image from before the rename to Salvagarr the package has its old name.
+    package = next((name for name in ("salvagarr", "unraid_cache_cleaner") if find_spec(name)), None)
+    if package is None:
+        sys.exit("ABORT: no cleaner package in this container, neither salvagarr nor unraid_cache_cleaner.")
+    Config = import_module(f"{package}.config").Config
     # from_env() would create the configured directories; a read-only report must not.
     Config.ensure_directories = lambda self: None
     config = Config.from_env()
