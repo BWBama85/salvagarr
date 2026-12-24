@@ -28,6 +28,7 @@ from unraid_cache_cleaner.retention import (
     RetentionRule,
     RetentionVerdict,
     UnlocatedData,
+    counted_ratio,
     counted_seeding_time,
     data_sharers,
     judge,
@@ -193,12 +194,15 @@ class HostMatchingTests(unittest.TestCase):
 
 
 def _torrent(name: str, **facts: object) -> TorrentRecord:
-    """A finished torrent that has met its obligation by seed time, except for ``facts``."""
+    """A finished torrent that has met its obligation by seed time, except for ``facts``.
+
+    It has uploaded ten times its size, so that no lower ratio counts than the one given.
+    """
 
     given: dict[str, object] = dict(
         torrent_hash=f"id-{name}", name=name, state="stalledUP", save_path=Path("/data"),
         content_path=Path("/data") / name, progress=1.0, size=1234, total_size=1234,
-        ratio=0.5, seeding_time=99 * DAY, active_time=999 * DAY, added_at=ADDED, completed_at=ADDED,
+        ratio=0.5, uploaded=12340, seeding_time=99 * DAY, active_time=999 * DAY, added_at=ADDED, completed_at=ADDED,
     )
     given.update(facts)
     return TorrentRecord(**given)  # type: ignore[arg-type]
@@ -402,6 +406,17 @@ class ListedFiguresTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertEqual(self._counted(seeding_time=bad), bad)
 
+    def test_no_higher_ratio_counts_than_the_uploaded_bytes_over_the_size(self) -> None:
+        for ratio, uploaded, counts in (
+            (1.0, 100, 0.1),  # nine tenths of it were there when it was added again
+            (9.99, 999, 0.999), (1.5, 0, 0), (1.0, 1000, 1.0), (0.999, 1000, 0.999), (1.0, 5000, 1.0), (0, 0, 0),
+            (11.0, 1100, 1.1), (0.9, 90, 0.09), (0.05, 100, 0.05),  # a rule can ask for more than 1.0, or for less
+        ):
+            with self.subTest(ratio=ratio, uploaded=uploaded):
+                torrent = _torrent("one", ratio=ratio, uploaded=uploaded, size=1000, total_size=1000)
+                self.assertEqual(counted_ratio(torrent), counts)
+        self.assertEqual(counted_ratio(_torrent("empty files", ratio=0, uploaded=0, size=0, total_size=0)), 0)
+
 
 CONFIG = Config(
     "http://qbt:8080", "u", "p", 15, True, (Path("/data"),), 300, 0, 0, False, True, True, (),
@@ -537,6 +552,7 @@ class RetentionPassTests(unittest.TestCase):
         reasons = {
             "stalled": "incomplete (progress 0.0)", "unknown": "announce host in no rule: tracker.example",
             "none": "no usable announce list", "ratio": "unreadable ratio (None)",
+            "uploads": "unreadable uploaded (None)",
             "timeless": "unreadable seeding_time (None)", "negative": "unreadable seeding_time (-1)",
             "partial": "selected size 1234 is not the total size 5678", "checked": "state 'checkingUP' is not",
             "over": "unreadable progress (1.5)",
@@ -546,7 +562,7 @@ class RetentionPassTests(unittest.TestCase):
         outcomes, actions, errors, logs = self._run(
             client,
             _torrent("stalled", progress=0.0, seeding_time=522 * DAY, ratio=9.0, state="stalledDL"),
-            _torrent("unknown"), _torrent("none"), _torrent("ratio", ratio=None),
+            _torrent("unknown"), _torrent("none"), _torrent("ratio", ratio=None), _torrent("uploads", uploaded=None),
             _torrent("timeless", seeding_time=None), _torrent("negative", seeding_time=-1),
             _torrent("partial", total_size=5678), _torrent("checked", state="checkingUP", progress=0.4),
             _torrent("over", progress=1.5), _torrent("jumped", active_time=1001 * DAY, ratio=9.0),
@@ -579,6 +595,32 @@ class RetentionPassTests(unittest.TestCase):
         self.assertEqual(shown, {
             "ratio": "60, counted=0, ratio=1.0)", "unknown": "60, counted=0, ratio=0.5)", "shut": "60, ratio=0.5)",
         })
+
+    def test_a_ratio_that_rests_on_lost_download_counters_does_not_count_as_met(self) -> None:
+        for ratio, uploaded, removed in (
+            (1.0, 100, False), (9.99, 999, False),  # qBittorrent remembers downloading a tenth of it
+            (0.999, 1000, False), (1.0, 1000, True), (0.999, 5000, False), (1.0, 5000, True),
+        ):
+            with self.subTest(ratio=ratio, uploaded=uploaded):
+                client = FakeClient()
+                torrent = _torrent("again", ratio=ratio, uploaded=uploaded, size=1000, total_size=1000, seeding_time=60)
+                outcomes, _actions, errors, logs = self._run(client, torrent)
+                self.assertEqual((outcomes, errors), ({"again": "removed"} if removed else {}, []))
+                self.assertEqual(client.removed, ["again"] if removed else [])
+                self.assertIn(f" refused=0 not_yet={int(not removed)} left=0 ", logs[-1])
+
+    def test_the_record_shows_qbittorrents_ratio_and_the_lower_one_that_counted(self) -> None:
+        lost = dict(ratio=1.0, uploaded=100, size=1000, total_size=1000)
+        client = FakeClient({"unknown": _announce("tracker.example")})
+        outcomes, actions, *_rest = self._run(
+            client, _torrent("time", **lost), _torrent("unknown", **lost), _torrent("shut", state="error", **lost),
+            _torrent("idle", ratio=0, uploaded=0),  # nobody ever wanted it: that is known, and not refused
+        )
+        self.assertEqual(outcomes, {"time": "removed", "unknown": "refused", "shut": "refused", "idle": "removed"})
+        shown = {action.message.split(":")[0]: action.message.partition(", ratio=")[2] for action in actions}
+        self.assertEqual(
+            shown, {"time": "1.0, counted=0.1)", "unknown": "1.0, counted=0.1)", "shut": "1.0)", "idle": "0)"}
+        )
 
     def test_what_changed_since_the_list_was_fetched_is_judged_anew(self) -> None:
         # The cycle can extract an archive for an hour after it fetched the list it hands over.

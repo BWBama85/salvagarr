@@ -316,6 +316,20 @@ def counted_seeding_time(torrent: TorrentRecord) -> Optional[float]:
     return max(0, min(torrent.seeding_time, torrent.active_time) - (torrent.completed_at - torrent.added_at))
 
 
+def counted_ratio(torrent: TorrentRecord) -> float:
+    """How much of ``torrent.ratio`` counts, for a complete torrent that is not :func:`unreliable`.
+
+    qBittorrent divides what was uploaded by what it remembers downloading. That can be less than the size:
+    when the torrent was added again on files that were not complete, or when a recheck after a crash found
+    what had been downloaded since the last save. The tracker has it all, so no more counts than the uploaded
+    bytes over the size. What was downloaded twice, and forgotten once, does not show. Both figures must be
+    readable.
+    """
+
+    # A torrent whose files are all empty has a size of zero, and nothing to upload.
+    return min(torrent.ratio, torrent.uploaded / torrent.size) if torrent.size else torrent.ratio
+
+
 #: The audit name of everything the pass records.
 RETENTION_ACTION = "retention-remove"
 
@@ -330,6 +344,12 @@ _EXPECTED = (QbittorrentClientError, UnlocatedData)
 
 def _refusal(torrent: TorrentRecord, reason: str) -> RetentionVerdict:
     return RetentionVerdict(REFUSED, None, torrent.seeding_time, torrent.ratio, reason=reason)
+
+
+def _shown(listed: object, counts: object) -> str:
+    """One of qBittorrent's figures for the record, with what counts of it where that is less."""
+
+    return f"{listed}" if counts == listed else f"{listed}, counted={counts}"
 
 
 def _stops_the_pass(exc: Exception) -> bool:
@@ -391,10 +411,10 @@ class RetentionPass:
         ) -> None:
             # Cross-seeded torrents have one path and usually one name. Only the hash tells them apart.
             rule = f"{verdict.rule}: " if verdict.rule else ""
-            counted = "" if verdict.seeding_time == torrent.seeding_time else f", counted={verdict.seeding_time}"
             message = (
                 f"{torrent.name}: {rule}{verdict.reason or f'{verdict.condition} met'} (hash={torrent.torrent_hash}, "
-                f"seeding_time={torrent.seeding_time}{counted}, ratio={verdict.ratio}){note}"
+                f"seeding_time={_shown(torrent.seeding_time, verdict.seeding_time)}, "
+                f"ratio={_shown(torrent.ratio, verdict.ratio)}){note}"
             )
             counts[status] += 1
             actions.append(
@@ -467,15 +487,17 @@ class RetentionPass:
         reason = unreliable(torrent, self._clock())
         if reason is not None:
             return _refusal(torrent, reason)
-        seeding_time = torrent.seeding_time
+        seeding_time, ratio = torrent.seeding_time, torrent.ratio
         announce_urls: Sequence[str] = ()  # not asked for: without a progress of 1, it is refused in any case
         if torrent.progress == 1.0:
             if sharer is not None:
                 return _refusal(torrent, f"shares data with {sharer.name} (hash {sharer.torrent_hash})")
-            for name, value in (("seeding_time", torrent.seeding_time), ("ratio", torrent.ratio)):
+            for name, value in (
+                ("seeding_time", torrent.seeding_time), ("ratio", torrent.ratio), ("uploaded", torrent.uploaded)
+            ):
                 if not _readable(value):
                     return _refusal(torrent, f"unreadable {name} ({value!r})")
-            seeding_time = counted_seeding_time(torrent)
+            seeding_time, ratio = counted_seeding_time(torrent), counted_ratio(torrent)
             try:
                 announce_urls = trackers(torrent.torrent_hash)
             except QbittorrentClientError as exc:
@@ -485,7 +507,7 @@ class RetentionPass:
         return judge(
             progress=torrent.progress,
             seeding_time=seeding_time,
-            ratio=torrent.ratio,
+            ratio=ratio,
             announce_urls=announce_urls,
             rules=self._config.retention_rules,
             seed_buffer_seconds=self._config.retention_seed_buffer_seconds,
