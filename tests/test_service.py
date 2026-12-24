@@ -301,7 +301,7 @@ class RetentionServiceTests(unittest.TestCase):
         content.mkdir()
         (content / "movie.mkv").write_text(name)
         given: dict[str, object] = dict(
-            progress=1.0, ratio=1.5, seeding_time=60, active_time=60, size=1234, total_size=1234,
+            progress=1.0, ratio=1.5, uploaded=1851, seeding_time=60, active_time=60, size=1234, total_size=1234,
             added_at=1, completed_at=1,
         )
         given.update(facts)

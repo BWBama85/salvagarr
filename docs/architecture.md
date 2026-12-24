@@ -409,6 +409,12 @@ finished, so it is built to refuse:
   the torrent is not complete as far as it was selected (during a recheck, say) or when a recheck finds files
   that were not selected; and older versions of it, 1.2.20 and 2.0.11 among them, count a recheck itself and
   time in which a torrent ran incomplete between two rechecks.
+- Not every ratio counts in full either. qBittorrent divides the uploaded bytes by those it remembers
+  downloading. That can be fewer than the torrent has: when it was removed and added again on files that
+  were not complete, or when a recheck after a crash found what had been downloaded since the last save. So
+  no more counts than the uploaded bytes over the torrent's size. What was downloaded twice does not show
+  once qBittorrent has forgotten the first time: when a torrent was removed with its data and downloaded
+  again, or when qBittorrent went on from its last save after a crash, without a recheck.
 - `CleanerService.run_once` runs the pass after the orphan step, on the torrent list the cycle already
   fetched. It waits for neither an extraction nor an import. The orphan step's actions are recorded
   first, so a retention failure cannot lose them. The pass's own actions (`retention-remove`: `removed`,
