@@ -13,11 +13,10 @@ narrative is the value-add. This runs only when the operator opts in with
 ``--auto-changelog``; the output is a *draft* meant to be reviewed before the
 release commit.
 
-Stdlib-only and Python 3.9-compatible (matching ``pyproject.toml``); no
-third-party changelog engine. Output is byte-identical for byte-identical
-input: the category order is fixed, within-category order follows ``git log``,
-and every commit is preserved exactly once (unrecognized types and
-non-conventional subjects fall into ``Other``).
+Stdlib-only; no third-party changelog engine. Output is byte-identical for
+byte-identical input: the category order is fixed, within-category order
+follows ``git log``, and every commit is preserved exactly once (unrecognized
+types and non-conventional subjects fall into ``Other``).
 """
 
 from __future__ import annotations
