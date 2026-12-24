@@ -21,8 +21,8 @@ add a container from the new template beside it: two cleaners must never share a
 folder. The README has [the steps](https://github.com/BWBama85/salvagarr#move-an-installed-container).
 
 - **Image:** new images appear only at `ghcr.io/bwbama85/salvagarr`. The releases up to `v1.2.0`
-  stay at `ghcr.io/bwbama85/unraid-cache-cleaner`, exist only there, and are verified under the
-  old name.
+  stay at `ghcr.io/bwbama85/unraid-cache-cleaner` and exist only there. The signatures of `v1.1.0`
+  and `v1.2.0` are verified under the old name.
 - **Command:** `salvagarr`. The old name, `unraid-cache-cleaner`, still works as an alias, and
   `v3.0.0` removes it.
 - **Log names:** the loggers are called `salvagarr.*` instead of `unraid_cache_cleaner.*`, in the log
