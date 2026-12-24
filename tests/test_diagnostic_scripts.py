@@ -1651,18 +1651,18 @@ class DiagnosticScriptTests(unittest.TestCase):
         self.assertFalse(self.state.exists())
 
     def test_fresh_check_names_a_skipped_root_before_a_root_lookup_error(self) -> None:
-        # Whether a permission error surfaces from Path.exists() depends on the Python
-        # version, so the lookup error is injected for one root.
+        # Root may look everywhere, so a folder without permissions would not do as the failing root.
+        # pathlib is imported first: up to Python 3.10 it takes over os.stat as a method of its own.
         hook = self.tmp / "hook"
         hook.mkdir()
         (hook / "sitecustomize.py").write_text(
-            "import pathlib\n"
-            "_exists = pathlib.Path.exists\n"
-            "def exists(self, *args, **kwargs):\n"
-            "    if self.name == 'boom':\n"
-            "        raise PermissionError(13, 'Permission denied', str(self))\n"
-            "    return _exists(self, *args, **kwargs)\n"
-            "pathlib.Path.exists = exists\n"
+            "import os, pathlib\n"
+            "_stat = os.stat\n"
+            "def stat(path, *args, **kwargs):\n"
+            "    if str(path).endswith('/boom'):\n"
+            "        raise PermissionError(13, 'Permission denied', str(path))\n"
+            "    return _stat(path, *args, **kwargs)\n"
+            "os.stat = stat\n"
         )
 
         result = self.run_script(
