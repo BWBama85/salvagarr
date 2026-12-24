@@ -72,8 +72,15 @@ class InstallerTests(unittest.TestCase):
             earlier, new = done.stdout.split("For a new install, in Unraid:\n")
             self.assertIn("already runs unraid-cache-cleaner, the project's old name, do not\nadd a second", earlier)
             self.assertIn("change its Repository to the image below", earlier)
+            self.assertIn("https://github.com/BWBama85/salvagarr#move-an-installed-container\n", earlier)
             self.assertIn("Select the 'salvagarr' template.", new)
             self.assertIn(f"Published image:\n  {IMAGE}\n", new)
+            self.assertIn("\n### Move an installed container\n", (ROOT / "README.md").read_text(encoding="utf-8"))
+
+    def test_the_documents_give_the_command_that_runs_it(self) -> None:
+        command = f"curl -fsSL {RAW}scripts/{INSTALLER.name} | bash\n"
+        for name in ("README.md", "docs/unraid.md"):
+            self.assertIn(command, (ROOT / name).read_text(encoding="utf-8"), name)
 
 
 if __name__ == "__main__":

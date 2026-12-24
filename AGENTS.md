@@ -17,9 +17,9 @@ Before anything that interrupts the Unraid server or containers other than the o
 
 ```bash
 ssh -i ~/.ssh/claude_unraid_cache_cleaner_ed25519 -o IdentitiesOnly=yes root@192.168.1.218 \
-  'bash /boot/config/scripts/announce-disruption.sh start "unraid-cache-cleaner" "reboot" 10'
+  'bash /boot/config/scripts/announce-disruption.sh start "salvagarr" "reboot" 10'
 # … the disruptive step …
-ssh … 'bash /boot/config/scripts/announce-disruption.sh done "unraid-cache-cleaner" "reboot"'
+ssh … 'bash /boot/config/scripts/announce-disruption.sh done "salvagarr" "reboot"'
 ```
 
 It posts to the operator's Discord and raises an Unraid notification. Exit 1 means neither was delivered: stop and tell the user rather than proceeding unannounced. Source and tests: `scripts/announce-disruption.sh`, `tests/test_announce_disruption.py`; the server copy at `/boot/config/scripts/` is installed from it. The webhook lives only in `/mnt/user/appdata/server-announce/discord-webhook` (root, 600): never print it, and never put it on the flash drive (Unraid Connect backs the flash up).

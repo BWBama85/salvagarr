@@ -88,6 +88,14 @@ sys.exit(rc)
 """
 
 
+# A docker with one container, called salvagarr and without mounts, and an image of every name, as after
+# `docker build -t`: a plain `docker inspect <name>` finds either.
+ONE_CONTAINER_DOCKER = """#!/bin/sh
+for last; do :; done
+[ "$1 $2" != "inspect --type" ] || [ "$last" = salvagarr ]
+"""
+
+
 # Loaded by the embedded Python through PYTHONPATH: every SQLite connection a
 # script opens tries a write as soon as it is open, and logs whether SQLite refused
 # it as read-only.
@@ -144,6 +152,7 @@ class _QbitHandler(BaseHTTPRequestHandler):
     torrents: list = []
     default_save_path = ""
     fail = False
+    agents: set = set()
 
     def log_message(self, *args) -> None:  # noqa: D401 - silence the test server
         return
@@ -160,6 +169,7 @@ class _QbitHandler(BaseHTTPRequestHandler):
         self._send("Ok.")
 
     def do_GET(self) -> None:
+        self.agents.add(self.headers["User-Agent"])
         if self.fail:
             self._send("down", 500)
         elif self.path.startswith("/api/v2/app/defaultSavePath"):
@@ -188,7 +198,9 @@ class DiagnosticScriptTests(unittest.TestCase):
         self.config.mkdir()
         self.state = self.config / "state.sqlite3"
 
-        handler = type("Handler", (_QbitHandler,), {"torrents": [], "default_save_path": str(self.data)})
+        handler = type(
+            "Handler", (_QbitHandler,), {"torrents": [], "default_save_path": str(self.data), "agents": set()}
+        )
         self.handler = handler
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -254,6 +266,36 @@ class DiagnosticScriptTests(unittest.TestCase):
                 (str(path), size, mtime, first_seen, first_seen),
             )
         conn.close()
+
+    # -- which container a script asks ----------------------------------------
+
+    def test_every_script_looks_for_the_old_name_and_says_how_to_name_another_container(self) -> None:
+        (self.tmp / "bin" / "docker").write_text(ONE_CONTAINER_DOCKER)
+        for script in (*READERS, "fresh-check.sh", "diagnose-unraid.sh", "inspect-mounts.sh"):
+            with self.subTest(script=script):
+                result = self.run_script(script)
+
+                variable = "CLEANER" if script == "inspect-mounts.sh" else "CONTAINER"
+                self.assertIn("container 'unraid-cache-cleaner'", result.stdout)
+                self.assertIn(f"{variable}=<name> bash {script}", result.stdout)
+                self.assertNotIn("NO /data mount", result.stdout)
+
+    def test_inspect_mounts_reports_a_container_without_a_data_mount(self) -> None:
+        (self.tmp / "bin" / "docker").write_text(ONE_CONTAINER_DOCKER)
+
+        result = self.run_script("inspect-mounts.sh", CLEANER="salvagarr")
+
+        self.assertIn("=== qbittorrent ===\n  (container not found)", result.stdout)
+        self.assertIn("cleaner has NO /data mount configured.", result.stdout)
+        self.assertNotIn("CLEANER=<name>", result.stdout)
+
+    def test_diagnose_asks_qbittorrent_under_the_projects_name(self) -> None:
+        Path(self.env["REPORT_PATH"]).write_text(json.dumps({"watch_roots": [str(self.data)], "actions": []}))
+
+        result = self.run_script("diagnose-unraid.sh")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.handler.agents, {"salvagarr-diagnose/1.0"})
 
     # -- why-not-eligible.sh and the checks every read-only report shares ----
 
@@ -2109,6 +2151,8 @@ class DiagnosticScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertIn("run it yourself", result.stdout)
+        # The command has its old name here: an image from before the rename has no other.
+        self.assertIn("docker exec -e DRY_RUN=true unraid-cache-cleaner unraid-cache-cleaner scan", result.stdout)
 
     def test_fresh_check_creates_no_directory_for_a_refused_configuration(self) -> None:
         result = self.run_script(

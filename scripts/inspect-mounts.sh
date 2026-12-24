@@ -21,7 +21,7 @@ data_source() {
 show() {
   local c="$1"
   echo "=== ${c} ==="
-  if ! docker inspect "${c}" >/dev/null 2>&1; then
+  if ! docker inspect --type container "${c}" >/dev/null 2>&1; then
     echo "  (container not found)"
     return
   fi
@@ -47,8 +47,10 @@ if [ -n "${src}" ]; then
   echo "cleaner's /data source on the host: ${src}"
   echo "first entries there:"
   ls -1 "${src}" 2>/dev/null | head -10 || echo "  (cannot list it / empty)"
-else
+elif docker inspect --type container "${CLEANER}" >/dev/null 2>&1; then
   echo "cleaner has NO /data mount configured."
+else
+  echo "no container '${CLEANER}'. If yours has another name ('docker ps -a' lists them):  CLEANER=<name> bash ${0##*/}"
 fi
 
 qsrc="$(data_source "${QBIT}")"

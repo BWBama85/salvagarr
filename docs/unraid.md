@@ -12,7 +12,7 @@ ghcr.io/bwbama85/salvagarr:latest
 
 ## Fastest Install
 
-If this server already runs the project under its old name, `unraid-cache-cleaner`, do not install a second container beside it: both would work on the same `/config` folder. Change the **Repository** of the one you have to `ghcr.io/bwbama85/salvagarr:latest` instead; it keeps its settings.
+If this server already runs the project under its old name, `unraid-cache-cleaner`, do not install a second container beside it: both would work on the same `/config` folder. [Change the **Repository**](../README.md#move-an-installed-container) of the one you have to `ghcr.io/bwbama85/salvagarr:latest` instead; it keeps its settings.
 
 Run this on your Unraid server over SSH:
 
@@ -50,7 +50,7 @@ Suggested host path:
 /mnt/user/appdata/unraid-cache-cleaner
 ```
 
-That is the template's default. The folder keeps the project's old name, so that an earlier install finds its state there. Two cleaners must never share it: if an earlier one is installed, change that one instead of adding another. A fresh install can use any other folder.
+That is the template's default. The folder keeps the project's old name, so that an earlier install finds its state there. Two cleaners must never share it: if an earlier one is installed, [change that one](../README.md#move-an-installed-container) instead of adding another. A fresh install can use any other folder.
 
 ### Download roots
 

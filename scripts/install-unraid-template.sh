@@ -40,7 +40,8 @@ Installed template:
 
 If this server already runs unraid-cache-cleaner, the project's old name, do not
 add a second container: both would work on the same /config folder. Edit the one
-you have and change its Repository to the image below; it keeps its settings.
+you have and change its Repository to the image below; it keeps its settings. The steps:
+  https://github.com/${REPO_OWNER}/${REPO_NAME}#move-an-installed-container
 
 For a new install, in Unraid:
   1. Open the Docker tab.

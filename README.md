@@ -1,6 +1,6 @@
-# Unraid Cache Cleaner
+# Salvagarr
 
-`unraid-cache-cleaner` is a container-first storage-maintenance service for Unraid and other Linux hosts. It can:
+Salvagarr is a container-first storage-maintenance service for Unraid and other Linux hosts. It can:
 
 - remove files left behind after a torrent is removed from qBittorrent;
 - remove finished torrents, with their data, once each has met the seeding rule you set for its tracker (off by default);
@@ -11,6 +11,8 @@
 - serve a web UI: a dashboard, the duplicate report with an optional, audited reclaim workflow, and pages for cleanup, extraction and logs.
 
 The cleanup, extraction, reporting, and web features are independent; seeding retention runs only as part of the cleanup cycle. You can run only the qBittorrent cleaner, only the Plex report, or combine them in one container. Destructive features are disabled or dry-run-only by default.
+
+Do you run it as `unraid-cache-cleaner`? That was its name up to `v1.2.0`: see [how to move to the new image](#renamed-from-unraid-cache-cleaner).
 
 Although the packaged image is designed for Unraid, the CLI also works on compatible Linux/Docker hosts and from an environment with Python 3.11 or newer. The Python runtime has no third-party dependencies; the image also includes `unar`/`lsar` for the optional extraction feature.
 
@@ -48,6 +50,7 @@ No automated classifier can replace reviewing your own paths and reports. Keep b
 ## Contents
 
 - [Quick Start on Unraid](#quick-start-on-unraid)
+- [Renamed from unraid-cache-cleaner](#renamed-from-unraid-cache-cleaner)
 - [The Path-Mapping Rule](#the-path-mapping-rule)
 - [Commands](#commands)
 - [How qBittorrent Cleanup Works](#how-qbittorrent-cleanup-works)
@@ -73,7 +76,7 @@ No automated classifier can replace reviewing your own paths and reports. Keep b
 Run this over SSH on the Unraid server:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/BWBama85/unraid-cache-cleaner/main/scripts/install-unraid-template.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BWBama85/salvagarr/main/scripts/install-unraid-template.sh | bash
 ```
 
 This copies the bundled Docker template into Unraid's user-template directory. If you prefer to inspect it before running it, see [`scripts/install-unraid-template.sh`](scripts/install-unraid-template.sh).
@@ -84,7 +87,7 @@ This copies the bundled Docker template into Unraid's user-template directory. I
 
 Open **Docker → Add Container**, select the `salvagarr` template, and configure:
 
-- **Config:** `/mnt/user/appdata/unraid-cache-cleaner` on the host → `/config` in the container. The folder has the project's old name, so that an earlier install finds its state there; a fresh install can use another one. Two cleaners must never share it: if an earlier one is installed, change that one instead of adding another.
+- **Config:** `/mnt/user/appdata/unraid-cache-cleaner` on the host → `/config` in the container. The folder has the project's old name, so that an earlier install finds its state there; a fresh install can use another one. Two cleaners must never share it: if an earlier one is installed, [change that one](#move-an-installed-container) instead of adding another.
 - **Downloads:** the same host download path qBittorrent uses → the same in-container path qBittorrent reports. The template defaults to `/data`.
 - **qBittorrent URL:** use `http://qbittorrent:8080` only when both containers share a custom Docker network with working name resolution. On Unraid's default bridge network, use the Unraid server IP and qBittorrent's published WebUI port instead.
 - **qBittorrent username/password:** the WebUI credentials the cleaner should use.
@@ -133,6 +136,54 @@ DRY_RUN=false
 
 Restart the container and continue monitoring `/config/last-run.json`. RAR extraction, seeding retention, the web UI, and web reclaims remain off until separately enabled. If `RETENTION_ENABLED=true` is already set, this step starts removing torrents too.
 
+## Renamed from unraid-cache-cleaner
+
+This project was called `unraid-cache-cleaner` up to `v1.2.0`. By now it does much more than clean Unraid's cache.
+
+A container that is already installed goes on running, but it gets no more updates until you point it at the new image.
+
+What changes:
+
+- **Image:** new images appear only at `ghcr.io/bwbama85/salvagarr`. The releases up to `v1.2.0` stay at `ghcr.io/bwbama85/unraid-cache-cleaner` and exist only there.
+- **Command:** it is `salvagarr` now. The old name, `unraid-cache-cleaner`, still works in the new image, so your `docker exec` calls and scheduled scripts do too, as long as the container keeps its name. `v3.0.0` removes it.
+- **Log names:** the loggers are called `salvagarr.*` instead of `unraid_cache_cleaner.*`. Adjust whatever filters the log by name, such as a bookmarked `/logs?logger=` address.
+
+What stays as it was:
+
+- every environment variable;
+- the files in `/config` and their names;
+- `.uncc-reclaim`, the suffix of a file that a web reclaim has staged, so [recovery at startup](#browser-and-api-reclaim) treats one that an older version left behind as that version would; and
+- the `ucc_session` cookie, so a browser that is unlocked stays unlocked until its session runs out.
+
+### Move an installed container
+
+Change the container you have. If the web UI runs in a second one, change that too. Do not add a container from the new template beside them: two cleaners must never share a `/config` folder, and a template brings its default values instead of yours.
+
+Back up `/config` first, with the container stopped (see [Upgrades, backups, and rollback](#upgrades-backups-and-rollback)). If `/config` is neither a folder on the host nor a volume that you gave a name (`-v /config` alone makes one without), put the backup in a folder and map that in the steps below: otherwise the new container can start with an empty `/config`.
+
+**On Unraid:**
+
+1. On the **Docker** tab, click the container's icon and choose **Edit**.
+2. Change **Repository** to `ghcr.io/bwbama85/salvagarr:latest`, or to a release tag newer than `v1.2.0`.
+3. Click **Apply**. Unraid pulls the new image, removes the old container, and starts one from the new image with the same name and settings.
+
+**With Docker or Compose**, change only the image, to `ghcr.io/bwbama85/salvagarr:latest` or to a release tag newer than `v1.2.0`, and pull it. With Compose, `docker compose up -d` then replaces the container, as long as the service keeps its name. Without Compose, stop and remove the old container, then run the new one with the same options.
+
+The container keeps its name either way. Use that name where this README says `docker exec salvagarr` or `docker logs salvagarr`.
+
+**Your copy of the [diagnostic scripts](#diagnostic-scripts)** needs an update too: three of the scripts of `v1.2.0` do not run against the new image.
+
+**In a clone of the repository**, set the new address, because GitHub only redirects the old one, and pull. Without an installation, `python3 -m unraid_cache_cleaner` is `python3 -m salvagarr` now. If you had installed the package from the clone, remove it under its old name and install it again:
+
+```bash
+git remote set-url origin https://github.com/BWBama85/salvagarr.git
+git pull
+python -m pip uninstall -y unraid-cache-cleaner
+python -m pip install -e .
+```
+
+Between the two `pip` commands, delete what the old package left in the clone, where it is there: `build`, `src/unraid_cache_cleaner` and `src/unraid_cache_cleaner.egg-info`.
+
 <a id="1-mount-the-same-internal-path-qbittorrent-uses"></a>
 
 ## The Path-Mapping Rule
@@ -166,7 +217,7 @@ The image entrypoint is `salvagarr`, and its default command is `service`.
 | `web` | Serve the web UI: a dashboard, the existing Plex report, and pages for cleanup, extraction and logs; actions are still controlled separately | What the other commands wrote, for useful content; `WEB_ENABLE_ACTIONS` controls mutations |
 | `healthcheck` | Print one line on [whether the cleaner is working](#health-check), and exit | None: it reads what the other commands wrote, contacts no service, and needs no web listener |
 
-Run `unraid-cache-cleaner --help` or `unraid-cache-cleaner <command> --help` for the built-in CLI reference. In a running container:
+Run `salvagarr --help` or `salvagarr <command> --help` for the built-in CLI reference. In a running container:
 
 ```bash
 docker exec salvagarr salvagarr --help
@@ -407,7 +458,7 @@ Export the Plex base URL and token in your shell (the later report examples assu
 ```bash
 export PLEX_URL=http://192.168.1.10:32400
 export PLEX_TOKEN=your-x-plex-token
-unraid-cache-cleaner plex-duplicates
+salvagarr plex-duplicates
 ```
 
 In a configured container:
@@ -514,7 +565,7 @@ WEB_MEDIA_PATH_MAP:    /media:/library
 ```bash
 HASH_MODE=partial \
 WEB_MEDIA_PATH_MAP=/media:/library \
-unraid-cache-cleaner plex-duplicates
+salvagarr plex-duplicates
 ```
 
 Hashing is skipped with a warning, and the report stays size-only, only when the map is empty or none of its cleaner-side directories exists. A directory that exists but is not the mount you meant (an unmounted mountpoint, or an old copy of the library) is hashed as it is: missing files become `unhashable`, and an old copy with matching paths and sizes can come out `confirmed` for media Plex reads elsewhere. Check that Plex and the cleaner see the same underlying library before trusting a hash verdict or enabling filesystem reclaim. `HASH_CACHE=true` reuses digests from `HASH_CACHE_PATH` (default `/config/hash-cache.sqlite3`) when file size, mtime, ctime, inode, hash mode, and hash scheme still match. A cache hit only checks that each part can still be opened; it does not re-read the bytes. To re-read the current content of the copies the hash pass processes (an `identical` group, or a same-size bucket in an `upgrade`), regenerate with `HASH_MODE=full` and `HASH_CACHE=false` and check that run's own verdict in its JSON, not the terminal table (which cannot tell apart similar groups and shows only an aggregate for an upgrade): write the run to a fresh `PLEX_DUPLICATE_REPORT_PATH` used by nothing else, find the group by `rating_key`, check its keeper and target paths, and require `hash_status` to be `confirmed` for an `identical` group, or, for an `upgrade`, the bucket whose `hash_buckets[].part_ids` hold the copies you mean to have `status` `confirmed`. If another regeneration holds the report lock, the run logs that it skipped, prints no table and still exits `0`, and a report published meanwhile may use cached digests: retry once the lock clears. A copy whose size is unique within an `upgrade` group is never opened, so for such a keeper read every part yourself before reclaiming the redundant copy. A cache that cannot be read (corrupt or locked) falls back to live hashing. A failure to write new entries is only logged: those entries are lost, and verdicts already taken from the cache stand. Set `HASH_CACHE=false` to always read live.
@@ -528,8 +579,8 @@ The `web` command serves a dashboard, the current report snapshot, and pages for
 For the duplicate report, generate one first, then start the listener:
 
 ```bash
-unraid-cache-cleaner plex-duplicates --json-only
-WEB_BIND_ADDRESS=0.0.0.0 unraid-cache-cleaner web
+salvagarr plex-duplicates --json-only
+WEB_BIND_ADDRESS=0.0.0.0 salvagarr web
 ```
 
 The application default is `127.0.0.1:8080`. The included Unraid template and `.env.example` set `0.0.0.0:8080` so Docker port publishing works. Use an unused host port, for example `8090:8080`, if another application already owns host port 8080.
@@ -684,13 +735,13 @@ With `EXTRACT_ENABLED=true`, each `scan` or `service` cycle discovers RAR sets b
 
 ```bash
 # Preview integrated extraction and cleanup:
-EXTRACT_ENABLED=true DRY_RUN=true unraid-cache-cleaner scan
+EXTRACT_ENABLED=true DRY_RUN=true salvagarr scan
 
 # Enable integrated extraction and cleanup:
-EXTRACT_ENABLED=true DRY_RUN=false unraid-cache-cleaner service
+EXTRACT_ENABLED=true DRY_RUN=false salvagarr service
 
 # Run extraction without the qBittorrent cleanup pass:
-EXTRACT_ENABLED=true DRY_RUN=false WATCH_PATHS=/data unraid-cache-cleaner extract
+EXTRACT_ENABLED=true DRY_RUN=false WATCH_PATHS=/data salvagarr extract
 ```
 
 - Extraction is off by default and honors the main `DRY_RUN` switch. A dry run reports `would_extract` and writes no archive output.
@@ -825,7 +876,7 @@ ghcr.io/bwbama85/salvagarr:sha-<commit>
 
 ### Docker service
 
-These commands are for a new install. If the host already runs the project under its old name, `unraid-cache-cleaner`, change only the image of that container: with the names below, a second cleaner would start beside it, with an empty `/config`.
+These commands are for a new install. If the host already runs the project under its old name, `unraid-cache-cleaner`, [change only the image of that container](#move-an-installed-container): with the names below, a second cleaner would start beside it, with an empty `/config`.
 
 Copy [`.env.example`](.env.example) to a private host file and replace its example credentials and paths. Docker reads that file with `--env-file`; the Python application itself does not automatically load `.env` files.
 
@@ -922,7 +973,7 @@ export STATE_DB_PATH="$PWD/.local/state.sqlite3"
 export REPORT_PATH="$PWD/.local/last-run.json"
 export PLEX_DUPLICATE_REPORT_PATH="$PWD/.local/plex-duplicates.json"
 export HASH_CACHE_PATH="$PWD/.local/hash-cache.sqlite3"
-unraid-cache-cleaner --help
+salvagarr --help
 ```
 
 To preview a single cleanup scan straight from a checkout without installing, with the same overrides and the qBittorrent settings exported:
@@ -986,8 +1037,8 @@ The repository contains five host-side scripts, not copied into the container im
 | `disk-space-audit.sh` | Account for the download pool's space: free space under each watch root of the saved last-run report (mounts are `inspect-mounts.sh`'s job), the cleaner's effective cleanup settings (no credentials or URLs), the last-run report's counts, and from the state database the orphan candidates it tracks (total, eligible now, oldest, largest) and lifetime counts of deleted orphan files, removed empty directories and dry-run previews (not of torrents removed by seeding retention) |
 
 ```bash
-git clone https://github.com/BWBama85/unraid-cache-cleaner.git
-cd unraid-cache-cleaner/scripts
+git clone https://github.com/BWBama85/salvagarr.git
+cd salvagarr/scripts
 CLEANER=salvagarr QBIT=qbittorrent bash inspect-mounts.sh
 CONTAINER=salvagarr bash diagnose-unraid.sh
 CONTAINER=salvagarr bash fresh-check.sh
@@ -1001,7 +1052,7 @@ These scripts are diagnostic aids, not a substitute for reviewing the full repor
 ### Upgrades, backups, and rollback
 
 - Back up the entire `/config` directory with the container stopped before a major upgrade or downgrade, plus any state, report or cache path you moved outside it (see [Persistent data](#persistent-data)).
-- On Unraid, use the Docker update flow to pull and recreate the image. It finds nothing new for a container that still has the old image, `ghcr.io/bwbama85/unraid-cache-cleaner`: change its **Repository** first. Refreshing the XML template does not automatically add newly introduced optional variables to an already-saved container; add desired opt-ins in **Edit Container**.
+- On Unraid, use the Docker update flow to pull and recreate the image. It finds nothing new for a container that still has the old image, `ghcr.io/bwbama85/unraid-cache-cleaner`: [change its **Repository**](#move-an-installed-container) first. Refreshing the XML template does not automatically add newly introduced optional variables to an already-saved container; add desired opt-ins in **Edit Container**.
 - With Docker/Compose, pull the chosen image and recreate the container while preserving the same mounts and environment configuration.
 - Pin a release tag for predictable upgrades or a digest for strict reproducibility. To roll back, recreate with the previous tag/digest and the same `/config` (releases up to `v1.2.0` are at `ghcr.io/bwbama85/unraid-cache-cleaner`, and their command is `unraid-cache-cleaner`); retain the pre-upgrade backup in case an older version cannot interpret newer state.
 - State schema additions are applied automatically on startup. Do not delete `state.sqlite3` merely to update—the database carries the cleanup grace history and audits.
@@ -1058,7 +1109,7 @@ Handled CLI outcomes are generally:
 
 Standalone `extract` exits `0` even when archives failed or were deferred; a scheduler should read the `failed` and `deferred` counts in its `Extract complete` log summary. A set with no first volume (only `movie.part02.rar`, say) is dropped during discovery and appears in neither count. A `scan` whose retention pass stopped, or whose removals failed, also exits `0`, because its cleanup completed; read the `errors` and any `failed` rows in its report. Invalid environment values and unexpected errors may exit nonzero with a traceback. Logs are the authoritative detail.
 
-See [docs/architecture.md](docs/architecture.md) for component design, [CHANGELOG.md](CHANGELOG.md) for release history, and the [issue tracker](https://github.com/BWBama85/unraid-cache-cleaner/issues) for bugs and feature requests. Do not include API keys, tokens, passwords, or private media paths in public issues.
+See [docs/architecture.md](docs/architecture.md) for component design, [CHANGELOG.md](CHANGELOG.md) for release history, and the [issue tracker](https://github.com/BWBama85/salvagarr/issues) for bugs and feature requests. Do not include API keys, tokens, passwords, or private media paths in public issues.
 
 ## Project Layout
 
