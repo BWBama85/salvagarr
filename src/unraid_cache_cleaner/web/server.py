@@ -210,7 +210,8 @@ class _Handler(BaseHTTPRequestHandler):
         browser) or a disallowed one is refused ``403``. Returns ``True`` when the
         request may proceed."""
 
-        hosts = self.headers.get_all("Host") or []
+        # Newer ``http.server`` releases give a request without an HTTP version a plain, empty dict as its headers.
+        hosts = (self.headers.get_all("Host") if self.headers else None) or []
         ok = len(hosts) <= 1 and _host_allowed(
             hosts[0] if hosts else None, self._allowed_hosts
         )

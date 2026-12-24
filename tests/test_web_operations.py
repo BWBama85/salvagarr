@@ -771,6 +771,18 @@ class AtomicReportWriterTests(_Tmp):
             self.assertTrue(writer.is_alive(), "the waiting writer must stay blocked: no reader was opened")
             self.assertEqual(fifo.read_text(), '{"n": 1}')
 
+    def test_a_request_without_an_http_version_is_answered(self) -> None:
+        import socket
+
+        with _serve(OperationsViewer(), allowed_hosts=("good.example",)) as base:
+            port = int(base.rsplit(":", 1)[1])
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                sock.sendall(b"GET /healthz\r\n\r\n")
+                reply = b""
+                while chunk := sock.recv(4096):
+                    reply += chunk
+        self.assertEqual(reply, b"ok\n")
+
     def test_a_malformed_target_with_a_bad_host_still_gets_the_host_refusal(self) -> None:
         import socket
 
