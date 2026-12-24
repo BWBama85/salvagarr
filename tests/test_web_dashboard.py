@@ -25,7 +25,7 @@ from unraid_cache_cleaner.web import (  # noqa: E402
     file_report_provider,
 )
 from unraid_cache_cleaner.web.components import _fmt_bytes  # noqa: E402
-from unraid_cache_cleaner.web.dashboard import _ledger, dashboard_payload  # noqa: E402
+from unraid_cache_cleaner.web.dashboard import ACTIVITY_ROWS, _ledger, dashboard_payload  # noqa: E402
 from unraid_cache_cleaner.web.operations import RunReportReader  # noqa: E402
 from unraid_cache_cleaner.web.pages.dashboard import render_dashboard_html  # noqa: E402
 
@@ -138,7 +138,7 @@ class DashboardApiTests(_Dashboard):
         self.assertEqual((payload["dry_run"], payload["web_actions_dry_run"]), (None, None))
         self.assertEqual(list(self.dir.iterdir()), [], "the dashboard must not create the state database")
 
-    def test_a_first_run_lasts_until_something_is_on_record(self) -> None:
+    def test_a_first_run_lasts_until_there_is_something_to_show(self) -> None:
         for name, record, first_run in (
             ("the database, created before the first cycle ends", self.store, True),
             ("a cycle that found nothing", self.write_run, False),
@@ -276,6 +276,14 @@ class DashboardApiTests(_Dashboard):
             "/m/20", "/data/empty", "/m/40", "/data/old",
         ])
 
+    def test_a_deletion_stays_listed_while_later_cycles_skip_more_archives_than_the_list_has_rows(self) -> None:
+        archives = [_action(f"/data/{n}.rar", "extract", "skipped_present") for n in range(ACTIVITY_ROWS + 1)]
+        for age, actions in ((900, [_action("/data/old", "delete", "deleted", 1)]), (600, archives), (300, archives)):
+            self.store().record_actions(actions, NOW - age)
+        with self.serve() as base:
+            rows = self.get(base, "/api/dashboard")["activity"]["rows"]
+        self.assertEqual([row["path"] for row in rows], ["/data/old"])
+
     def test_the_history_gate_leaves_only_the_reclaim_rows_out(self) -> None:
         self.seed()
         service = wa._service(wa._untracked_payload())
@@ -357,6 +365,13 @@ class DashboardPageTests(_Dashboard):
         for absent in ("0 B", "Space ledger", "Recent activity", 'class="err"'):
             self.assertNotIn(absent, html)
 
+    def test_a_page_with_nothing_to_show_does_not_say_that_nothing_is_recorded(self) -> None:
+        # One skipped extraction and no more: another run held the archive, failed on it and gave its claim back.
+        self.store().record_actions([_action("/data/a.rar", "extract", "skipped_present")], NOW)
+        html = self.drawn()
+        self.assertIn('<div class="empty">There is nothing to show yet. This page fills in once', html)
+        self.assertNotIn("recorded", html)
+
     def test_the_three_figures_are_the_apis(self) -> None:
         self.seed()
         with self.serve() as base:
@@ -418,6 +433,9 @@ class DashboardPageTests(_Dashboard):
         def by_hand() -> None:  # the one-shot `extract` records no action and writes no report
             self.extracted("/data/by-hand.rar")
 
+        def skipped() -> None:  # what a cycle after it records, and the list of actions leaves out
+            self.store().record_actions([_action("/data/by-hand.rar", "extract", "skipped_present")], NOW)
+
         scanned = "Scanned, and there is no space to give back."
         no_database = "No usable state database, so orphaned files are not counted."
         no_run = "No usable run report, so orphaned files are not counted."
@@ -427,9 +445,11 @@ class DashboardPageTests(_Dashboard):
             ([a_cycle], [scanned, no_report]),
             ([lambda: self.duplicates(0)], [scanned, no_database]),
             ([self.store, lambda: self.duplicates(0)], [scanned, no_run]),  # the first cycle has not ended
-            ([by_hand], ["Nothing scanned yet.", no_run, no_report]),
-            # The owner of a retired cleaner has moved its last report away, as README says. Newer
-            # reclaims can fill the whole list of actions, so neither a scan nor its absence is claimed.
+            # The owner of a retired cleaner has moved its last report away, as README says. The list of
+            # actions tells neither that there was a scan nor that there was none: it leaves out what the
+            # cycles skipped, and newer reclaims can fill it.
+            ([by_hand], [no_run, no_report]),
+            ([by_hand, skipped], [no_run, no_report]),
             ([lambda: actions("delete")], [no_run, no_report]),
             ([lambda: actions("delete", *["web-reclaim:radarr"] * 10)], [no_run, no_report]),
             ([lambda: actions("web-reclaim:radarr")], [no_run, no_report]),
@@ -441,9 +461,6 @@ class DashboardPageTests(_Dashboard):
                 for source in sources:
                     source()
                 self.assertIn(f'<h2>Space ledger</h2><div class="empty">{" ".join(sentences)}</div>', self.drawn())
-        self.setUp()
-        by_hand()
-        self.assertNotIn("Nothing scanned", self.drawn(activity={"history_locked": True}))  # there may be reclaims
 
     def test_orphaned_files_are_not_counted_while_nothing_shows_a_cycle(self) -> None:
         self.store()
@@ -495,7 +512,7 @@ class DashboardPageTests(_Dashboard):
             "/cleanup": "needs attention last run not usable", "/duplicates": "no data no usable report",
             "/extraction": "no data state database not available",
         })
-        self.assertIn("No action history is available.", main)
+        self.assertIn("No action history is available. For details", main)
         self.assertNotIn("0 B", main)
 
     def test_extraction_that_is_off_is_not_a_missing_source(self) -> None:
@@ -574,13 +591,16 @@ class DashboardPageTests(_Dashboard):
         self.assertIn(deleted, rows)
         self.assertIn("as of 2027-01-15 08:00:00 UTC", html)
 
-    def test_an_empty_history_names_the_kinds_of_action_it_is_about(self) -> None:
-        # Seeding retention's removals are listed on the cleanup page alone.
-        self.store().record_actions([_action("/data/torrent", "retention-remove", "removed", 5)], NOW)
+    def test_an_empty_list_names_the_kinds_of_action_it_is_about_and_what_it_leaves_out(self) -> None:
+        # Seeding retention's removals and skipped extractions are listed on the cleanup page alone.
+        self.store().record_actions([
+            _action("/data/torrent", "retention-remove", "removed", 5), _action("/data/a.rar", "extract", "skipped_present"),
+        ], NOW)
         self.write_run()
-        self.assertIn('<div class="empty">No orphan-cleanup, extraction or reclaim actions recorded yet.', self.drawn())
+        left_out = "actions to list yet. Skipped extractions are left out. For details"
+        self.assertIn(f'<div class="empty">No orphan-cleanup, extraction or reclaim {left_out}', self.drawn())
         locked = self.drawn(activity={"history_locked": True})
-        self.assertIn('<div class="empty">No orphan-cleanup or extraction actions recorded yet.', locked)
+        self.assertIn(f'<div class="empty">No orphan-cleanup or extraction {left_out}', locked)
         self.assertIn("that history is locked", locked)
 
     def test_a_locked_history_is_said_to_be_left_out(self) -> None:
@@ -589,9 +609,9 @@ class DashboardPageTests(_Dashboard):
         with self.serve(reclaim_service=service, history_auth=True) as base:
             locked, unlocked = self.page(base), self.page(base, AUTH)
         self.assertEqual(("that history is locked" in locked, "reclaim (" in locked), (True, False))
-        self.assertIn("The newest orphan-cleanup and extraction actions.", locked)
+        self.assertIn("The newest orphan-cleanup and extraction actions. Skipped extractions are left out.", locked)
         self.assertEqual(("that history is locked" in unlocked, "reclaim (" in unlocked), (False, True))
-        self.assertIn("The newest orphan-cleanup, extraction and reclaim actions.", unlocked)
+        self.assertIn("The newest orphan-cleanup, extraction and reclaim actions. Skipped extractions are left out.", unlocked)
 
     def test_a_damaged_row_costs_only_its_own_figure(self) -> None:
         with self.store()._connection as connection:

@@ -178,8 +178,29 @@ class CleanupTests(_Tmp):
         actions = [(a["action"], a["status"]) for a in payload["actions"]]
         self.assertIn(("delete", "would_delete"), actions)
         self.assertIn(("extract", "extracted"), actions)
-        self.assertIn(("extract", "skipped_present"), actions)
+        self.assertNotIn(("extract", "skipped_present"), actions)
         self.assertFalse(any(a.startswith("web-reclaim:") for a, _ in actions))
+
+    def test_an_archive_the_last_cycle_skipped_is_listed_among_its_own_actions_alone(self) -> None:
+        self._seed()
+        skipped = {
+            "path": "/data/b.rar", "action": "extract", "status": "skipped_present", "size": 5, "message": "already extracted",
+        }
+        (self.dir / "last-run.json").write_text(json.dumps(dict(self.REPORT, actions=[skipped])))
+        with _serve(self._ops()) as base:
+            payload = json.loads(_fetch(base + "/api/cleanup")[2])
+            last_run, recent = _fetch(base + "/cleanup")[2].decode("utf-8").split("<h2>Recent actions</h2>")
+        self.assertEqual([action["path"] for action in payload["report"]["actions"]], ["/data/b.rar"])
+        self.assertIn("/data/b.rar", last_run)
+        self.assertNotIn("/data/b.rar", recent)
+        self.assertIn("2 most recent orphan-cleanup and extraction action(s), newest first. Skipped extractions are left out.", recent)
+
+    def test_a_list_without_actions_does_not_say_that_none_was_recorded(self) -> None:
+        self.store().record_actions([ActionRecord(Path("/data/b.rar"), "extract", "skipped_present", 0, "already extracted")], NOW)
+        self.assertIn(
+            "No orphan-cleanup or extraction actions to list yet. Skipped extractions are left out.",
+            self._ops().render_cleanup_html(),
+        )
 
     def test_a_negative_minimum_age_is_not_called_never_eligible(self) -> None:
         store = self.store()
