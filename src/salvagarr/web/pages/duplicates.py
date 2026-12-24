@@ -80,7 +80,7 @@ def render_report_html(
             "<h1>Plex duplicate report</h1>"
             + '<p class="sub">No report available yet.</p>'
             + rescan
-            + '<div class="empty">Run <code>unraid-cache-cleaner plex-duplicates</code> '
+            + '<div class="empty">Run <code>salvagarr plex-duplicates</code> '
             "(or wait for the scheduled scan) to generate a report, then reload this "
             "page. This viewer only displays an existing report — it never runs a "
             "scan itself.</div>"

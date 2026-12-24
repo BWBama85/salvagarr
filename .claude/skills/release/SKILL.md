@@ -205,7 +205,7 @@ Then prove the tree is consistent before committing:
 python3 -m compileall -q src && python3 -m unittest tests.test_version -v
 ```
 
-`tests/test_version.py` asserts `pyproject == __init__` and that every client's `User-Agent` is `unraid-cache-cleaner/{__version__}` — a mismatch fails here, before the tag exists.
+`tests/test_version.py` asserts `pyproject == __init__` and that every client's `User-Agent` is `salvagarr/{__version__}` — a mismatch fails here, before the tag exists.
 
 ## Commit, tag, push
 

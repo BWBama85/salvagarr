@@ -360,7 +360,7 @@ class DashboardPageTests(_Dashboard):
     def test_a_fresh_install_is_shown_the_way_and_not_a_wall_of_zeros(self) -> None:
         with self.serve() as base:
             html = self.page(base)
-        self.assertIn('"https://github.com/BWBama85/unraid-cache-cleaner#quick-start">Quick Start</a>', html)
+        self.assertIn('"https://github.com/BWBama85/salvagarr#quick-start">Quick Start</a>', html)
         self.assertEqual(self.tiles(html), [])
         for absent in ("0 B", "Space ledger", "Recent activity", 'class="err"'):
             self.assertNotIn(absent, html)

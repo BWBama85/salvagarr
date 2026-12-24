@@ -51,7 +51,7 @@ class VersionConsistencyTests(unittest.TestCase):
         self.assertEqual(_pyproject_version(), __version__)
 
     def test_user_agent_derived_from_version(self) -> None:
-        self.assertEqual(USER_AGENT, f"unraid-cache-cleaner/{__version__}")
+        self.assertEqual(USER_AGENT, f"salvagarr/{__version__}")
 
 
 class ClientUserAgentTests(unittest.TestCase):

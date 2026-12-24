@@ -49,7 +49,7 @@ def visible_nav(entries: Sequence[NavEntry], state: NavState) -> Tuple[Tuple[str
 #: and tests): only the always-present pages.
 BASE_NAV: Tuple[Tuple[str, str], ...] = (("Dashboard", "/"), ("Duplicates", "/duplicates"))
 
-BRAND = "unraid-cache-cleaner"
+BRAND = "Salvagarr"
 
 _STYLE = """
 :root { color-scheme: dark light;
