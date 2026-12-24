@@ -1388,7 +1388,8 @@ class ReclaimService:
         """Resolve a Plex path to a real, mounted, size-matching regular file under a
         configured media root — or return the refusal reason. Every check is
         fail-closed: an unmapped path, an unmounted root, a symlink, a directory, a
-        missing file, or a size that no longer matches the report all refuse."""
+        missing file, a path that cannot be followed, or a size that no longer matches
+        the report all refuse."""
 
         mapped = self._map_path(part.plex_path)
         if mapped is None:
@@ -1413,9 +1414,15 @@ class ReclaimService:
             return None, f"target is not a regular file (symlink or directory?): {container_path}"
 
         # Defense against a symlinked parent that would escape the media root: the
-        # *real* path must still resolve inside the root's real path.
-        real_path = Path(os.path.realpath(container_path))
-        real_root = Path(os.path.realpath(container_prefix))
+        # *real* path must still resolve inside the root's real path. Without ``strict``,
+        # a link that cannot be looked up or read counts as a plain folder.
+        try:
+            real_path, real_root = container_path.resolve(strict=True), container_prefix.resolve(strict=True)
+        except OSError as exc:
+            return None, (
+                f"cannot tell whether the file is inside the media root: {container_path} "
+                f"({exc.__class__.__name__})"
+            )
         if not is_within(real_path, real_root):
             return None, f"resolved path escapes the media root: {container_path}"
 
