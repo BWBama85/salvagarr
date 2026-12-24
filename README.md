@@ -159,7 +159,7 @@ What stays as it was:
 
 Change the container you have. If the web UI runs in a second one, change that too. Do not add a container from the new template beside them: two cleaners must never share a `/config` folder, and a template brings its default values instead of yours.
 
-Back up `/config` first, with the container stopped (see [Upgrades, backups, and rollback](#upgrades-backups-and-rollback)). If you never mapped a folder or volume to `/config`, put the backup in a folder and map that in the steps below: otherwise the new container can start with an empty `/config`.
+Back up `/config` first, with the container stopped (see [Upgrades, backups, and rollback](#upgrades-backups-and-rollback)). If `/config` is neither a folder on the host nor a volume that you gave a name (`-v /config` alone makes one without), put the backup in a folder and map that in the steps below: otherwise the new container can start with an empty `/config`.
 
 **On Unraid:**
 

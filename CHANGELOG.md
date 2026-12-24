@@ -16,9 +16,10 @@ goes on running, but it gets no more updates until it uses the new image.
 
 **To move an installed container,** back up `/config`, then change its image to
 `ghcr.io/bwbama85/salvagarr:latest`, or to a release tag newer than `v1.2.0`, and keep everything
-else. On Unraid, edit the container you have and change **Repository**; its settings stay. Do not
-add a container from the new template beside it: two cleaners must never share a `/config`
-folder. The README has [the steps](https://github.com/BWBama85/salvagarr#move-an-installed-container).
+else, above all the folder or named volume at `/config`. On Unraid, edit the container you have and
+change **Repository**; its settings stay. Do not add a container from the new template beside it:
+two cleaners must never share a `/config` folder. The README has
+[the steps](https://github.com/BWBama85/salvagarr#move-an-installed-container).
 
 - **Image:** new images appear only at `ghcr.io/bwbama85/salvagarr`. The releases up to `v1.2.0`
   stay at `ghcr.io/bwbama85/unraid-cache-cleaner` and exist only there. The signatures of `v1.1.0`
