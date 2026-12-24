@@ -6,4 +6,4 @@ test:
 
 .PHONY: run-once
 run-once:
-	PYTHONPATH=src $(PYTHON) -m unraid_cache_cleaner scan
+	PYTHONPATH=src $(PYTHON) -m salvagarr scan

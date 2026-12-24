@@ -35,7 +35,7 @@ def _filter_form(filters: dict) -> str:
         f'<form method="get" action="{PATH}" class="controls">'
         f'<label>Level <select name="level">{options}</select></label> '
         '<label>Logger prefix <input type="text" name="logger" '
-        f'value="{_esc(filters.get("logger") or "")}" placeholder="unraid_cache_cleaner.service"></label> '
+        f'value="{_esc(filters.get("logger") or "")}" placeholder="salvagarr.service"></label> '
         '<button type="submit">Filter</button></form>'
     )
 

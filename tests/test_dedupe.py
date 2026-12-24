@@ -9,8 +9,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from unraid_cache_cleaner import dedupe
-from unraid_cache_cleaner.models import DuplicateGroup, HashBucket, MediaCopy
+from salvagarr import dedupe
+from salvagarr.models import DuplicateGroup, HashBucket, MediaCopy
 
 GB = 1_000_000_000
 

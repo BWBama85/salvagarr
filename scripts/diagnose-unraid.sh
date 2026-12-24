@@ -68,7 +68,7 @@ class RedirectRefused(Exception):
 
 class HostBoundRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Fail-closed redirect guard mirroring
-    unraid_cache_cleaner.http_redirect.HostBoundRedirectHandler.
+    salvagarr.http_redirect.HostBoundRedirectHandler.
 
     Inlined rather than imported: this diagnostic is a standalone snippet piped to
     'python3 -' inside the container (it deliberately reimplements the qBittorrent

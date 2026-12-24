@@ -17,8 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # for a run by module name
 
 from _failing_lookup import failing_lookup
-from unraid_cache_cleaner.config import Config
-from unraid_cache_cleaner.extractor import (
+from salvagarr.config import Config
+from salvagarr.extractor import (
     Extractor,
     ExtractorError,
     UnarArchiveTool,
@@ -27,9 +27,9 @@ from unraid_cache_cleaner.extractor import (
     _safe_member_path,
     summarize,
 )
-from unraid_cache_cleaner.models import CLAIM_NEW, ClaimResult
-from unraid_cache_cleaner.planner import is_within, normalize_path
-from unraid_cache_cleaner.state import StateExtractionLedger, StateStore
+from salvagarr.models import CLAIM_NEW, ClaimResult
+from salvagarr.planner import is_within, normalize_path
+from salvagarr.state import StateExtractionLedger, StateStore
 
 
 class _BoomLedger:

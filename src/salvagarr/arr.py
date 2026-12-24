@@ -10,7 +10,7 @@ report to Plex-only rather than failing it.
 Two thin ``urllib`` clients mirror :mod:`qbittorrent` / :mod:`plex` (custom
 ``ArrClientError``, TLS-verify toggle, timeouts, ``X-Api-Key`` header never in a
 URL). :func:`annotate` is a pure transform over analyzed
-:class:`~unraid_cache_cleaner.models.DuplicateGroup` records.
+:class:`~salvagarr.models.DuplicateGroup` records.
 
 Join strategy differs by kind, because the two ``*arr`` id joins are not equally
 reliable:
@@ -84,7 +84,7 @@ class _ArrClient(JsonHttpClient):
     requested via ``Accept: application/json``. The fail-closed opener, transport
     taxonomy (including the read-phase ``OSError`` wrapping so the report degrades
     rather than crashing), and JSON decode come from
-    :class:`~unraid_cache_cleaner.http_client.JsonHttpClient`.
+    :class:`~salvagarr.http_client.JsonHttpClient`.
     """
 
     service_name = "arr"

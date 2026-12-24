@@ -1,7 +1,7 @@
 """Version single-source-of-truth guards.
 
 The release flow (``/release``) bumps two files — ``pyproject.toml`` and
-``src/unraid_cache_cleaner/__init__.py`` — and every client's ``User-Agent`` is
+``src/salvagarr/__init__.py`` — and every client's ``User-Agent`` is
 derived from ``__version__`` so a bump can never leave a stale ``0.x`` string in
 one client. These tests fail loudly if that invariant regresses.
 """
@@ -15,10 +15,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from unraid_cache_cleaner import USER_AGENT, __version__
-from unraid_cache_cleaner.arr import RadarrClient, SonarrClient
-from unraid_cache_cleaner.plex import PlexClient
-from unraid_cache_cleaner.qbittorrent import QbittorrentClient
+from salvagarr import USER_AGENT, __version__
+from salvagarr.arr import RadarrClient, SonarrClient
+from salvagarr.plex import PlexClient
+from salvagarr.qbittorrent import QbittorrentClient
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 

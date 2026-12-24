@@ -8,7 +8,7 @@ lists are capped and the nav check is existence queries; the candidate and extra
 read their full result sets, and the cleanup view also returns the last run's own actions
 from ``last-run.json`` in full. The reclaim/rescan POSTs exist only when
 ``WEB_ENABLE_ACTIONS=true`` and delegate every safety decision to
-:mod:`~unraid_cache_cleaner.web_actions`. Every response carries a strict CSP
+:mod:`~salvagarr.web_actions`. Every response carries a strict CSP
 (``default-src 'none'``, per-response script nonces) and is HTML-escaped.
 
 Package layout:

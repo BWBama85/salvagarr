@@ -11,14 +11,14 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from unraid_cache_cleaner.config import (
+from salvagarr.config import (
     DEFAULT_EXCLUDED_GLOBS,
     Config,
     _parse_glob_list,
     _parse_hash_mode,
     _parse_str_list,
 )
-from unraid_cache_cleaner.retention import RetentionRule
+from salvagarr.retention import RetentionRule
 
 
 class ConfigTests(unittest.TestCase):

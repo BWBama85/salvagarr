@@ -460,7 +460,7 @@ class PlexDuplicateReporter:
 
     def write_report(self, report: DuplicateReport) -> None:
         """Write the duplicate report as stable, ``sort_keys`` JSON, atomically
-        (:func:`~unraid_cache_cleaner.fileio.atomic_write_text`), so the web viewer
+        (:func:`~salvagarr.fileio.atomic_write_text`), so the web viewer
         polling this file never observes a half-written report."""
 
         payload = self.build_payload(report)

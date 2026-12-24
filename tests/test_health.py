@@ -11,15 +11,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from unraid_cache_cleaner.health import describe  # noqa: E402
-from unraid_cache_cleaner.models import ActionRecord  # noqa: E402
-from unraid_cache_cleaner.state import _FAILED_ARCHIVES, ExtractionLedgerReader, StateStore  # noqa: E402
-from unraid_cache_cleaner.web import (  # noqa: E402
+from salvagarr.health import describe  # noqa: E402
+from salvagarr.models import ActionRecord  # noqa: E402
+from salvagarr.state import _FAILED_ARCHIVES, ExtractionLedgerReader, StateStore  # noqa: E402
+from salvagarr.web import (  # noqa: E402
     DuplicateReportViewer,
     OperationsViewer,
     file_report_provider,
 )
-from unraid_cache_cleaner.web.operations import RunReportReader  # noqa: E402
+from salvagarr.web.operations import RunReportReader  # noqa: E402
 
 NOW = 1_800_000_000.0  # 2027-01-15T08:00:00Z
 POLL = 300
@@ -178,7 +178,7 @@ class HealthVerdictTests(unittest.TestCase):
                 self.plex.write_text(f'{{"generated_at": {value}, "errors": "text"}}')
                 block = self.verdict()["report"]
                 self.assertEqual((block["status"], block["generated_at"], block["stale"]), ("unknown", None, False))
-        with self.assertLogs("unraid_cache_cleaner.web.viewer", "WARNING"):  # the provider's own lines
+        with self.assertLogs("salvagarr.web.viewer", "WARNING"):  # the provider's own lines
             for body in (b"{}", b"[]", b'{"generated_at": 1', b"\xe9"):
                 with self.subTest(report=body):
                     self.plex.write_bytes(body)

@@ -15,9 +15,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # for a run by module name
 
 from _failing_lookup import failing_lookup
-from unraid_cache_cleaner import dedupe, hasher
-from unraid_cache_cleaner.models import DuplicateGroup, HashBucket, MediaCopy
-from unraid_cache_cleaner.state import HashCache
+from salvagarr import dedupe, hasher
+from salvagarr.models import DuplicateGroup, HashBucket, MediaCopy
+from salvagarr.state import HashCache
 
 _MIB = 1024 * 1024
 

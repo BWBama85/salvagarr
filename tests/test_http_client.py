@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from _fake_http import FakeHTTPHandler as _FakeHTTPHandler
 from _fake_http import FakeHTTPResponse as _FakeHTTPResponse
-from unraid_cache_cleaner.http_client import JsonHttpClient
+from salvagarr.http_client import JsonHttpClient
 
 
 class _DemoError(RuntimeError):
@@ -190,7 +190,7 @@ class TaxonomyTests(unittest.TestCase):
 
         client = _client(_RecordingOpener(responder))
         client.max_attempts, client.backoff_seconds = 2, 0
-        with self.assertLogs("unraid_cache_cleaner.http_client", level="DEBUG") as logs:
+        with self.assertLogs("salvagarr.http_client", level="DEBUG") as logs:
             self.assertEqual(client.get_json("/thing"), {"ok": True})
         self.assertNotIn("SYNTHETIC-SECRET", "\n".join(logs.output))
         self.assertIn("HTTP 503 Service Unavailable from Demo", "\n".join(logs.output))
@@ -204,8 +204,8 @@ class TaxonomyTests(unittest.TestCase):
         self.assertTrue(error.fp is None or error.fp.closed)
 
     def test_service_overrides_and_refused_redirects_show_the_standard_status(self) -> None:
-        from unraid_cache_cleaner.arr import ArrClientError, RadarrClient
-        from unraid_cache_cleaner.plex import PlexClient, PlexClientError
+        from salvagarr.arr import ArrClientError, RadarrClient
+        from salvagarr.plex import PlexClient, PlexClientError
 
         plex = PlexClient("http://plex:32400", "TOKEN")
         plex._opener.add_handler(_FakeHTTPHandler(lambda req: _FakeHTTPResponse(401, "", b"no")))
@@ -262,7 +262,7 @@ class TaxonomyTests(unittest.TestCase):
 
         client = _DemoClient("http://user:URLPASS@demo:9000", "SECRET-TOKEN", max_attempts=2)
         client._opener, client.backoff_seconds = _RecordingOpener(responder), 0
-        with self.assertLogs("unraid_cache_cleaner.http_client", level="DEBUG") as logs:
+        with self.assertLogs("salvagarr.http_client", level="DEBUG") as logs:
             self.assertEqual(client.get_json("/thing?x=1"), {"ok": True})
         output = "\n".join(logs.output)
         self.assertNotIn("URLPASS", output)
@@ -278,7 +278,7 @@ class TaxonomyTests(unittest.TestCase):
                     sleep=slept.append,
                 )
                 client._opener = _RecordingOpener(_raiser(failure))
-                with self.assertLogs("unraid_cache_cleaner.http_client", level="DEBUG") as logs:
+                with self.assertLogs("salvagarr.http_client", level="DEBUG") as logs:
                     with self.assertRaises(_DemoError) as ctx:
                         client.get_json("/thing")
                 self.assertNotIn("URLPASS", "\n".join(logs.output))
@@ -289,13 +289,13 @@ class TaxonomyTests(unittest.TestCase):
         client = _DemoClient("https://gateway/PATHSECRET/plex", "T", max_attempts=2, backoff_seconds=0,
                              sleep=lambda _s: None)
         client._opener = _RecordingOpener(_raiser(urllib.error.URLError("refused")))
-        with self.assertLogs("unraid_cache_cleaner.http_client", level="DEBUG") as logs:
+        with self.assertLogs("salvagarr.http_client", level="DEBUG") as logs:
             with self.assertRaises(_DemoError):
                 client.get_json("/library/sections")
         self.assertNotIn("PATHSECRET", "\n".join(logs.output))
 
     def test_a_malformed_redirect_location_is_the_service_error(self) -> None:
-        from unraid_cache_cleaner.plex import PlexClient, PlexClientError
+        from salvagarr.plex import PlexClient, PlexClientError
 
         plex = PlexClient("http://plex:32400", "TOKEN")
         plex._opener.add_handler(
@@ -318,7 +318,7 @@ class TaxonomyTests(unittest.TestCase):
         client = _DemoClient("http://demo:9000/?X-Plex-Token=QUERYSECRET", "T", max_attempts=2, backoff_seconds=0,
                              sleep=lambda _s: None)
         client._opener = _RecordingOpener(_raiser(urllib.error.URLError("refused")))
-        with self.assertLogs("unraid_cache_cleaner.http_client", level="DEBUG") as logs:
+        with self.assertLogs("salvagarr.http_client", level="DEBUG") as logs:
             with self.assertRaises(_DemoError) as ctx:
                 client.get_json("/thing")
         self.assertNotIn("QUERYSECRET", "\n".join(logs.output))

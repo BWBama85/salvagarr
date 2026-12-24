@@ -34,7 +34,7 @@
 		"allow": [
 			"Bash(python3 -m unittest*)",
 			"Bash(python3 -m compileall*)",
-			"Bash(python3 -m unraid_cache_cleaner*)",
+			"Bash(python3 -m salvagarr*)",
 			"Bash(python -m unittest*)",
 
 			"Bash(git status)",

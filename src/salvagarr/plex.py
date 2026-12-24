@@ -31,7 +31,7 @@ class PlexClient(JsonHttpClient):
     sent as an ``X-Plex-Token`` header (never in the URL query, so it stays out
     of request logs) and JSON is requested via ``Accept: application/json``. The
     ``urllib`` plumbing (fail-closed opener, transport taxonomy, JSON decode)
-    comes from :class:`~unraid_cache_cleaner.http_client.JsonHttpClient`.
+    comes from :class:`~salvagarr.http_client.JsonHttpClient`.
     """
 
     service_name = "Plex"

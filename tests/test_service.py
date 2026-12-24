@@ -17,15 +17,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # for a run by module name
 
 from _failing_lookup import failing_lookup
-from unraid_cache_cleaner.config import Config
-from unraid_cache_cleaner.extractor import Extractor
-from unraid_cache_cleaner.models import ActionRecord, CandidateRecord, TorrentRecord
-from unraid_cache_cleaner.planner import normalize_path
-from unraid_cache_cleaner.qbittorrent import QbittorrentClientError
-from unraid_cache_cleaner.retention import RetentionRule
-from unraid_cache_cleaner.service import CleanerService
-from unraid_cache_cleaner.state import StateExtractionLedger, StateStore
-from unraid_cache_cleaner.web.operations import validated_report
+from salvagarr.config import Config
+from salvagarr.extractor import Extractor
+from salvagarr.models import ActionRecord, CandidateRecord, TorrentRecord
+from salvagarr.planner import normalize_path
+from salvagarr.qbittorrent import QbittorrentClientError
+from salvagarr.retention import RetentionRule
+from salvagarr.service import CleanerService
+from salvagarr.state import StateExtractionLedger, StateStore
+from salvagarr.web.operations import validated_report
 
 
 class FakeClient:
@@ -390,7 +390,7 @@ class RetentionServiceTests(unittest.TestCase):
                     raise sqlite3.OperationalError("database or disk is full")
                 super().record_actions(actions, now)
 
-        with self.assertLogs("unraid_cache_cleaner.service", "ERROR") as logs:
+        with self.assertLogs("salvagarr.service", "ERROR") as logs:
             client, report, audit = self._cycle(self._torrent("done"), store=FullStore)
         self.assertEqual(client.calls[-1], "remove done")
         self.assertEqual([row[:2] for row in audit], [("delete", "deleted")])

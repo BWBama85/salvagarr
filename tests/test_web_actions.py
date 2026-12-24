@@ -21,23 +21,24 @@ import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 from urllib.parse import unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # for a run by module name
 
 from _failing_lookup import failing_lookup
-from unraid_cache_cleaner.arr import ArrClientError
-from unraid_cache_cleaner.config import Config
-from unraid_cache_cleaner.web_rescan import ReportRescanService, RescanStatus
-from unraid_cache_cleaner.web.components import _js_literal
-from unraid_cache_cleaner.web.pages.rescan import (
+from salvagarr.arr import ArrClientError
+from salvagarr.config import Config
+from salvagarr.web_rescan import ReportRescanService, RescanStatus
+from salvagarr.web.components import _js_literal
+from salvagarr.web.pages.rescan import (
     _RESCAN_POLL_HINT,
     _RESCAN_POLL_HINT_ID,
     _RESCAN_POLL_MAX_FAILURES,
     _RESCAN_POLL_SECONDS,
 )
-from unraid_cache_cleaner.web import (
+from salvagarr.web import (
     DuplicateReportServer,
     DuplicateReportViewer,
     build_server,
@@ -45,7 +46,7 @@ from unraid_cache_cleaner.web import (
     render_report_html,
     render_rescan_status_html,
 )
-from unraid_cache_cleaner.web_actions import (
+from salvagarr.web_actions import (
     _COMMITTED_LEFTOVER_MARKER,
     STAGING_SUFFIX,
     STATUS_DELETED,
@@ -1117,6 +1118,30 @@ class StagingSweepTests(unittest.TestCase):
             self.assertEqual(audit.records, [])
 
 
+class NamesFromBeforeTheRenameTests(unittest.TestCase):
+    """What older versions left on disks and in browsers is still found under these names (#121)."""
+
+    def test_the_staging_suffix_and_the_session_cookie_keep_their_names(self) -> None:
+        from salvagarr.web import server
+
+        self.assertEqual(STAGING_SUFFIX, ".uncc-reclaim")
+        self.assertEqual(server._SESSION_COOKIE, "ucc_session")
+
+    def test_a_browser_that_an_older_version_unlocked_stays_unlocked(self) -> None:
+        # What v1.2.0 signs with the token "tok" for a session that runs out in 2100.
+        session = "v1.4102444800.2676219bd3a71b136fd273a658e1032687a8782535863e6ba6c350d170dc9c00"
+        self.assertTrue(_service(_report([])).authorized(token=None, session=session))
+
+    def test_the_files_in_config_keep_their_names(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(Config, "ensure_directories"):
+            config = Config.from_env()
+        paths = (config.state_db_path, config.report_path, config.plex_duplicate_report_path, config.hash_cache_path)
+        self.assertEqual(
+            [str(path) for path in paths],
+            ["/config/state.sqlite3", "/config/last-run.json", "/config/plex-duplicates.json", "/config/hash-cache.sqlite3"],
+        )
+
+
 class StagingAuditDisambiguationTests(unittest.TestCase):
     """#74: a *missing-original* staging sibling is disambiguated by the audit trail —
     a committed-purge leftover is removed (completing the delete), a crash-mid-move
@@ -2078,7 +2103,7 @@ class ConfirmationFlowHttpTests(unittest.TestCase):
         self.assertIn(b"caf\\udce9", raw)
 
     def test_a_non_utf8_filename_is_refused_before_anything_is_deleted(self) -> None:
-        from unraid_cache_cleaner.state import StateStore
+        from salvagarr.state import StateStore
 
         with tempfile.TemporaryDirectory() as tmp:
             media_root = Path(tmp) / "media"
@@ -2118,7 +2143,7 @@ class ConfirmationFlowHttpTests(unittest.TestCase):
             self.assertIn(b"not valid UTF-8", raw)
 
     def test_a_non_utf8_container_prefix_is_refused_before_anything_is_deleted(self) -> None:
-        from unraid_cache_cleaner.state import StateStore
+        from salvagarr.state import StateStore
 
         with tempfile.TemporaryDirectory() as tmp:
             media_root = Path(tmp) / b"m\xe9dia".decode("utf-8", "surrogateescape")
@@ -2157,7 +2182,7 @@ class ConfirmationFlowHttpTests(unittest.TestCase):
             self.assertIn(b"not valid UTF-8", raw)
 
     def test_a_mapping_that_drops_a_non_utf8_plex_prefix_deletes_and_records(self) -> None:
-        from unraid_cache_cleaner.state import StateStore
+        from salvagarr.state import StateStore
 
         with tempfile.TemporaryDirectory() as tmp:
             media_root = Path(tmp) / "media"
@@ -2451,7 +2476,7 @@ class ConfirmationFlowHttpTests(unittest.TestCase):
 # Opt-in action-history auth (#82)                                             #
 # --------------------------------------------------------------------------- #
 
-from unraid_cache_cleaner.web_actions import _SESSION_VERSION
+from salvagarr.web_actions import _SESSION_VERSION
 
 _SESSION_COOKIE = "ucc_session"
 

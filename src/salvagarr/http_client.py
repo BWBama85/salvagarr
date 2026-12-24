@@ -2,7 +2,7 @@
 
 :mod:`qbittorrent`, :mod:`plex`, and :mod:`arr` each carried a near-identical
 ``urllib`` core: opener construction (TLS-verify toggle + the fail-closed
-:class:`~unraid_cache_cleaner.http_redirect.HostBoundRedirectHandler` + a
+:class:`~salvagarr.http_redirect.HostBoundRedirectHandler` + a
 User-Agent), a request/read/decode wrapper, the
 ``HTTPError``/``URLError``/``OSError`` -> ``*ClientError`` taxonomy, and JSON
 decode. :class:`JsonHttpClient` is that core, extracted once (see #20) so a fix

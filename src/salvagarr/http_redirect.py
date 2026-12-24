@@ -8,7 +8,7 @@ misconfigured endpoint or an interposing reverse proxy that 301/302s to a
 different host would otherwise receive the secret. :class:`HostBoundRedirectHandler`
 is the one guard all three share (see #12 for the original Plex-only fix and #22
 for the extraction); the shared JSON-HTTP base
-(:class:`~unraid_cache_cleaner.http_client.JsonHttpClient`, #20) installs it on
+(:class:`~salvagarr.http_client.JsonHttpClient`, #20) installs it on
 every client opener via :func:`build_handler`.
 """
 

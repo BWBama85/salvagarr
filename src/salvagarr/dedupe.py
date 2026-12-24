@@ -1,6 +1,6 @@
 """Pure duplicate-analysis engine.
 
-Turns raw :class:`~unraid_cache_cleaner.models.DuplicateGroup` records (from the
+Turns raw :class:`~salvagarr.models.DuplicateGroup` records (from the
 Plex client, #5) into ranked, classified groups with reclaimable-byte math. No
 I/O — every function here is a pure transform over the models, so the whole
 module is trivially unit-testable and safe to call from the read-only report.

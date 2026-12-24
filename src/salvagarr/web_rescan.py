@@ -30,7 +30,7 @@ This module owns the regeneration envelope, kept small and fail-safe:
   guarantee.
 
 The service holds no report state and no reclaim lock — it is deliberately independent
-of :class:`~unraid_cache_cleaner.web_actions.ReclaimService`, so a minutes-long scan
+of :class:`~salvagarr.web_actions.ReclaimService`, so a minutes-long scan
 never blocks a reclaim request thread (authorization is still the same shared token/
 unlock gate, applied by the web layer before ``trigger`` is called).
 """
