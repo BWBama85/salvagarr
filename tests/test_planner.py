@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import errno
 import tempfile
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # for a run by module name
 
-from unraid_cache_cleaner.models import TorrentRecord
+from _failing_lookup import failing_lookup
+from unraid_cache_cleaner.models import ProtectionPlan, TorrentRecord
 from unraid_cache_cleaner.planner import (
     build_protection_plan,
     find_orphan_candidates,
@@ -134,6 +137,38 @@ class PlannerTests(unittest.TestCase):
 
             self.assertIn(orphan, candidates)
             self.assertNotIn(archive, candidates)
+
+
+class ContentLookupTests(unittest.TestCase):
+    """What the plan makes of a content path that it cannot look at, or where nothing is (#239)."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def _plan(self, content_path: Path) -> ProtectionPlan:
+        torrent = TorrentRecord(
+            torrent_hash="abc", name="x", state="uploading", save_path=self.root, content_path=content_path
+        )
+        return build_protection_plan([torrent], (self.root,), protect_single_file_parent_dirs=True)
+
+    def test_a_lookup_that_fails_is_raised_and_not_taken_for_a_single_file(self) -> None:
+        folder = self.root / "release"
+        folder.mkdir()
+        for code in (errno.EIO, errno.ESTALE, errno.ENOTCONN, errno.EACCES):
+            with self.subTest(errno.errorcode[code]), failing_lookup(folder, code):
+                with self.assertRaises(OSError) as raised:
+                    self._plan(folder)
+                self.assertEqual(raised.exception.errno, code)
+
+    def test_a_path_where_nothing_can_be_stops_no_cycle(self) -> None:
+        (self.root / "file").write_text("x")
+        (self.root / "loop").symlink_to(self.root / "loop")
+        for name in ("missing", "file/below", "loop", "n" * 300, "nul\0"):
+            with self.subTest(name[:10]):
+                plan = self._plan(self.root / name)
+                self.assertEqual(plan.tracked_files, {self.root / name})
 
 
 class ExtractedOutputProtectionTests(unittest.TestCase):
