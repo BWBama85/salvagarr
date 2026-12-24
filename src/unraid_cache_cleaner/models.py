@@ -48,6 +48,8 @@ class TorrentRecord:
     active_time: Optional[float] = None
     size: Optional[int] = None
     total_size: Optional[int] = None
+    # In bytes like the sizes, and over all sessions, not only the current one.
+    uploaded: Optional[int] = None
     # Both in epoch seconds. ``completed_at`` is when the last selected file was complete. Selecting more
     # files of a complete torrent starts it anew, while ``seeding_time`` goes on from where it was.
     added_at: Optional[float] = None

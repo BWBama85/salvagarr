@@ -245,6 +245,13 @@ class RetentionCallTests(unittest.TestCase):
             [rows[0], rows[1], (None,) * 7, (-1, -1, -1, None, None, -1, -1), (None,) * 7],
         )
 
+    def test_the_torrent_list_carries_the_uploaded_bytes(self) -> None:
+        # The entry has the count of the current session as well, which is not the one that is asked for.
+        entry = {"hash": _HASH, "progress": 1, "uploaded_session": 5}
+        counts, no_counts = (617, 0, 2**40), (-1, 1.5, True, "617", None)
+        client, _fake = self._client(_json_reply([{**entry, "uploaded": n} for n in (*counts, *no_counts)] + [entry]))
+        self.assertEqual([t.uploaded for t in client.fetch_torrents()], [*counts, *(None,) * 6])
+
     def test_a_content_path_guessed_from_the_name_is_told_from_a_reported_one(self) -> None:
         entry = {"hash": _HASH, "name": "shown name", "save_path": "/data", "progress": 1}
         client, _fake = self._client(_json_reply([
