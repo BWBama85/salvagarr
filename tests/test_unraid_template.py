@@ -69,9 +69,11 @@ class InstallerTests(unittest.TestCase):
             installed = flash / "plugins" / "dockerMan" / "templates-user"
             self.assertEqual([path.name for path in installed.iterdir()], ["salvagarr.xml"])
             self.assertEqual((installed / "salvagarr.xml").read_bytes(), TEMPLATE.read_bytes())
-            self.assertIn("Select the 'salvagarr' template.", done.stdout)
-            self.assertIn(IMAGE, done.stdout)
-            self.assertIn("already runs unraid-cache-cleaner, the project's old name, never\nrun both", done.stdout)
+            earlier, new = done.stdout.split("For a new install, in Unraid:\n")
+            self.assertIn("already runs unraid-cache-cleaner, the project's old name, do not\nadd a second", earlier)
+            self.assertIn("change its Repository to the image below", earlier)
+            self.assertIn("Select the 'salvagarr' template.", new)
+            self.assertIn(f"Published image:\n  {IMAGE}\n", new)
 
 
 if __name__ == "__main__":

@@ -38,15 +38,16 @@ cat <<EOF
 Installed template:
   ${TARGET_FILE}
 
-Next steps in Unraid:
+If this server already runs unraid-cache-cleaner, the project's old name, do not
+add a second container: both would work on the same /config folder. Edit the one
+you have and change its Repository to the image below; it keeps its settings.
+
+For a new install, in Unraid:
   1. Open the Docker tab.
   2. Click Add Container.
   3. Select the 'salvagarr' template.
   4. Set your qBittorrent URL, username, password, and download path mount.
   5. Leave DRY_RUN=true for the first start.
-
-If this server already runs unraid-cache-cleaner, the project's old name, never
-run both containers at once: they would work on the same /config folder.
 
 Published image:
   ghcr.io/bwbama85/salvagarr:latest
