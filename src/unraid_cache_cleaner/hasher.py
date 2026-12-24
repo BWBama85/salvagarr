@@ -138,7 +138,8 @@ def _resolve_part(
     regular file whose on-disk size matches what Plex reported, else
     ``(None, None, reason)``. Fail-closed on every branch: unmapped path,
     missing/unreadable file, symlink or non-regular file, a realpath that escapes the
-    mapped root, or a size that drifted since the report.
+    mapped root, or a size that drifted since the report. A link on the way that cannot
+    be looked up or read raises ``OSError``, and the last report stays.
 
     ``identity`` is ``(size, mtime_ns, ctime_ns, ino)`` and feeds the hash-cache
     fingerprint (#92). It deliberately includes **``ctime_ns`` and ``ino``** on top of
@@ -161,8 +162,11 @@ def _resolve_part(
     if not stat_mod.S_ISREG(info.st_mode):
         return None, None, f"not a regular file (symlink or directory?): {container_path}"
 
-    real_path = Path(os.path.realpath(container_path))
-    real_root = Path(os.path.realpath(container_prefix))
+    try:
+        # Without ``strict``, a link that cannot be looked up or read counts as a plain folder.
+        real_path, real_root = container_path.resolve(strict=True), container_prefix.resolve(strict=True)
+    except (FileNotFoundError, NotADirectoryError) as exc:  # gone since the look above
+        return None, None, f"not readable: {container_path} ({exc.__class__.__name__})"
     try:
         real_path.relative_to(real_root)
     except ValueError:
