@@ -17,7 +17,7 @@ from . import extraction as extraction_page
 PATH = "/"
 NAV = NavEntry("Dashboard", PATH)
 
-_QUICK_START = "https://github.com/BWBama85/unraid-cache-cleaner#quick-start"
+_QUICK_START = "https://github.com/BWBama85/salvagarr#quick-start"
 
 _STATE_TAGS = {
     OK: _tag("ok", "keep"), DEGRADED: _tag("needs attention", "bad"), UNKNOWN: _tag("no data", "unknown"),

@@ -276,6 +276,15 @@ class NavShellTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b"Reclaim result", body)
 
+    def test_the_shell_and_the_server_header_say_salvagarr(self) -> None:
+        with _serve_viewer(DuplicateReportViewer(lambda: None)) as base:
+            with urllib.request.urlopen(base + "/duplicates", timeout=5) as response:
+                self.assertTrue(response.headers["Server"].startswith("salvagarr-web"), response.headers["Server"])
+                page = response.read().decode()
+        self.assertIn('<a class="brand" href="/">Salvagarr</a>', page)
+        self.assertIn("<footer>Salvagarr &middot; ", page)
+        self.assertIn("Run <code>salvagarr plex-duplicates</code>", page)
+
     def test_failing_nav_predicate_degrades_to_brand_only(self) -> None:
         class Broken(DuplicateReportViewer):
             @property

@@ -391,6 +391,18 @@ class ConsoleScriptTests(unittest.TestCase):
 
 
 class HelpTests(unittest.TestCase):
+    def test_help_names_salvagarr_and_what_it_does(self) -> None:
+        # From Python 3.14 on argparse colours its help, into a pipe as well where FORCE_COLOR is set.
+        with mock.patch.dict(os.environ, PYTHON_COLORS="0"), \
+                contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit):
+            cli.main(["--help"])
+        text = " ".join(out.getvalue().split())
+        self.assertTrue(text.startswith("usage: salvagarr "), text)
+        about = text.partition(" positional arguments:")[0]
+        for feature in ("qBittorrent", "seeding rule", "RAR", "Plex duplicates"):
+            self.assertIn(feature, about)
+        self.assertNotIn("Unraid cache", about)
+
     def test_both_help_texts_say_what_the_web_command_serves(self) -> None:
         for args in (["--help"], ["web", "--help"]):
             with self.subTest(args):

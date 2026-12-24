@@ -149,7 +149,7 @@ class _Handler(BaseHTTPRequestHandler):
     header.
     """
 
-    server_version = "unraid-cache-cleaner-web"
+    server_version = "salvagarr-web"
     sys_version = ""
     timeout = 15
 

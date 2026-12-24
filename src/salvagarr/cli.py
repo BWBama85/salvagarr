@@ -35,8 +35,9 @@ def build_parser() -> argparse.ArgumentParser:
     """Create the top-level parser."""
 
     parser = argparse.ArgumentParser(
-        prog="unraid-cache-cleaner",
-        description="Safely delete qBittorrent leftovers from an Unraid cache mount.",
+        prog="salvagarr",
+        description="Storage maintenance for a download and Plex host: delete files that qBittorrent no longer "
+        "tracks, remove torrents that have met their seeding rule, extract RAR releases, and report Plex duplicates.",
     )
     subparsers = parser.add_subparsers(dest="command", required=False)
 
