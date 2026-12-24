@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "salvagarr"
 version = "1.2.0"
-description = "A safe Unraid-side qBittorrent orphan cleanup service."
+description = "Storage maintenance for a download and Plex host: cleans up after qBittorrent, extracts RAR releases, and reports Plex duplicates."
 readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "MIT"}

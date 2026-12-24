@@ -65,7 +65,7 @@ There is **no** typecheck or lint tooling (stdlib-only, minimal). The baseline `
 - **Semantic commits**, referencing the issue. End commit messages with:
   `Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>`
 - **Never `--no-verify`; never destructive git** (`reset --hard`, `push --force`, `clean -fd`) unless the user explicitly asks.
-- Docs ship with the change: any user/operator-facing change updates `README.md` (+ its Configuration table), `.env.example`, `contrib/unraid-cache-cleaner.xml`, and/or `docs/*` in the same PR.
+- Docs ship with the change: any user/operator-facing change updates `README.md` (+ its Configuration table), `.env.example`, `contrib/salvagarr.xml`, and/or `docs/*` in the same PR.
 
 ## Agent workflow — baseline v4, hook and release procedure
 

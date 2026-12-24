@@ -2,27 +2,29 @@
 
 ## Recommended Model
 
-Run `unraid-cache-cleaner` as its own container and mount the same download path qBittorrent uses at the same internal path.
+Run Salvagarr as its own container and mount the same download path qBittorrent uses at the same internal path.
 
 Published image:
 
 ```text
-ghcr.io/bwbama85/unraid-cache-cleaner:latest
+ghcr.io/bwbama85/salvagarr:latest
 ```
 
 ## Fastest Install
 
+If this server already runs the project under its old name, `unraid-cache-cleaner`, do not install a second container beside it: both would work on the same `/config` folder.
+
 Run this on your Unraid server over SSH:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/BWBama85/unraid-cache-cleaner/main/scripts/install-unraid-template.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BWBama85/salvagarr/main/scripts/install-unraid-template.sh | bash
 ```
 
 That installs the XML template into Unraid's user template folder. After that:
 
 1. Open the Docker tab.
 2. Click Add Container.
-3. Select `unraid-cache-cleaner`.
+3. Select `salvagarr`.
 4. Set your qBittorrent URL, username, password, and host download path.
 5. Start with `DRY_RUN=true`.
 
@@ -47,6 +49,8 @@ Suggested host path:
 ```text
 /mnt/user/appdata/unraid-cache-cleaner
 ```
+
+That is the template's default. The folder keeps the project's old name, so that an earlier install finds its state there. Two cleaners must never share it: if an earlier one is installed, change that one instead of adding another. A fresh install can use any other folder.
 
 ### Download roots
 
@@ -113,7 +117,7 @@ Let it run in dry-run mode for a while. Review `/config/last-run.json`. Once the
 
 ## Community Applications Template
 
-A starter XML template is included at [contrib/unraid-cache-cleaner.xml](../contrib/unraid-cache-cleaner.xml). It already points at the published GHCR image and repo URLs. The install script above copies this file into Unraid's standard user-template location for you. You will still need to set:
+A starter XML template is included at [contrib/salvagarr.xml](../contrib/salvagarr.xml). It already points at the published GHCR image and repo URLs. The install script above copies this file into Unraid's standard user-template location for you. You will still need to set:
 
 - qBittorrent URL
 - credentials
@@ -142,7 +146,9 @@ To reach it from this Unraid container:
      also serves the viewer on `WEB_PORT` (default `8080`). The template's
      **WebUI** link points at the mapped port.
    - **Separate container:** add a second copy of this image with its
-     **Post Arguments** / command set to `web`. Mount the same `/config` so it
+     **Post Arguments** / command set to `web`, under a **Name** of its own, such
+     as `salvagarr-web`: Unraid replaces a container that already has the name, and
+     its saved settings. Mount the same `/config` so it
      reads the report the first container wrote, and give it the same
      `POLL_INTERVAL_SECONDS`, `ORPHAN_GRACE_SECONDS`, `MIN_FILE_AGE_SECONDS`,
      `EXTRACT_ENABLED` and `EXTRACT_PROTECT_SECONDS`: it judges the first container's
@@ -208,7 +214,7 @@ The service will not use container-local unauthenticated access. Configure WebUI
 
 ## Troubleshooting
 
-Five scripts in [`scripts/`](../scripts) help diagnose a cleaner that connects to qBittorrent but flags the wrong files (or nothing). Run them on the Unraid server. None of them delete anything. `fresh-check.sh` runs a dry-run scan, which updates the cleaner's candidate state like any scan but does not write `last-run.json`. `why-not-eligible.sh` and `disk-space-audit.sh` perform no cleanup and open the state database read-only, though SQLite may create its `-wal`/`-shm` sidecar files beside it. `fresh-check.sh`, `why-not-eligible.sh` and `disk-space-audit.sh` run the cleaner's own code inside its container, so use them with an image from the same release.
+Five scripts in [`scripts/`](../scripts) help diagnose a cleaner that connects to qBittorrent but flags the wrong files (or nothing). Run them on the Unraid server, each with your container's name: `CONTAINER=<name>`, or `CLEANER=<name>` for `inspect-mounts.sh`. Without it, they look for `unraid-cache-cleaner`, the project's old name. None of them delete anything. `fresh-check.sh` runs a dry-run scan, which updates the cleaner's candidate state like any scan but does not write `last-run.json`. `why-not-eligible.sh` and `disk-space-audit.sh` perform no cleanup and open the state database read-only, though SQLite may create its `-wal`/`-shm` sidecar files beside it. `fresh-check.sh`, `why-not-eligible.sh` and `disk-space-audit.sh` run the cleaner's own code inside its container, so use them with an image from the same release.
 
 | Script | What it checks |
 | --- | --- |
@@ -221,8 +227,8 @@ Five scripts in [`scripts/`](../scripts) help diagnose a cleaner that connects t
 If the Docker page shows the container as **unhealthy**, look at what its last checks printed, or whether they timed out, and then at the verdict as it is now:
 
 ```bash
-docker inspect --format '{{json .State.Health}}' unraid-cache-cleaner
-docker exec unraid-cache-cleaner unraid-cache-cleaner healthcheck
+docker inspect --format '{{json .State.Health}}' salvagarr
+docker exec salvagarr salvagarr healthcheck
 ```
 
 The README's [Health check](../README.md#health-check) section lists the reasons and what the check cannot see.

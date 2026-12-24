@@ -82,9 +82,9 @@ This copies the bundled Docker template into Unraid's user-template directory. I
 
 ### 2. Add the container
 
-Open **Docker → Add Container**, select the `unraid-cache-cleaner` template, and configure:
+Open **Docker → Add Container**, select the `salvagarr` template, and configure:
 
-- **Config:** `/mnt/user/appdata/unraid-cache-cleaner` on the host → `/config` in the container.
+- **Config:** `/mnt/user/appdata/unraid-cache-cleaner` on the host → `/config` in the container. The folder has the project's old name, so that an earlier install finds its state there; a fresh install can use another one. Two cleaners must never share it: if an earlier one is installed, change that one instead of adding another.
 - **Downloads:** the same host download path qBittorrent uses → the same in-container path qBittorrent reports. The template defaults to `/data`.
 - **qBittorrent URL:** use `http://qbittorrent:8080` only when both containers share a custom Docker network with working name resolution. On Unraid's default bridge network, use the Unraid server IP and qBittorrent's published WebUI port instead.
 - **qBittorrent username/password:** the WebUI credentials the cleaner should use.
@@ -113,7 +113,7 @@ Start the container. Its default command is `service`: it starts its first scan 
 Review both the container log and the latest structured report:
 
 ```bash
-docker logs --tail 100 unraid-cache-cleaner
+docker logs --tail 100 salvagarr
 cat /mnt/user/appdata/unraid-cache-cleaner/last-run.json
 ```
 
@@ -155,7 +155,7 @@ Avoid mapping the same host directory to `/data` in one container and `/download
 
 ## Commands
 
-The image entrypoint is `unraid-cache-cleaner`, and its default command is `service`.
+The image entrypoint is `salvagarr`, and its default command is `service`.
 
 | Command | Purpose | Important requirements |
 | --- | --- | --- |
@@ -169,8 +169,8 @@ The image entrypoint is `unraid-cache-cleaner`, and its default command is `serv
 Run `unraid-cache-cleaner --help` or `unraid-cache-cleaner <command> --help` for the built-in CLI reference. In a running container:
 
 ```bash
-docker exec unraid-cache-cleaner unraid-cache-cleaner --help
-docker exec unraid-cache-cleaner unraid-cache-cleaner plex-duplicates --json-only
+docker exec salvagarr salvagarr --help
+docker exec salvagarr salvagarr plex-duplicates --json-only
 ```
 
 `plex-duplicates` also accepts `--limit N` to limit the groups printed per section (see [Generate a report](#generate-a-report)) and repeatable `--section ID` overrides. Omitting a command runs `service`.
@@ -180,7 +180,7 @@ docker exec unraid-cache-cleaner unraid-cache-cleaner plex-duplicates --json-onl
 `healthcheck` judges what the other commands left on disk: the last-run report (`REPORT_PATH`), the Plex report (`PLEX_DUPLICATE_REPORT_PATH`) and, with `EXTRACT_ENABLED=true`, the failed extractions in the state database. It prints one line that gives the reason:
 
 ```bash
-docker exec unraid-cache-cleaner unraid-cache-cleaner healthcheck
+docker exec salvagarr salvagarr healthcheck
 ```
 
 | State | The line starts with | Exit status | When |
@@ -218,7 +218,7 @@ The image runs `healthcheck` about every minute as its Docker `HEALTHCHECK`, so 
 To read the last results, each with the line it printed:
 
 ```bash
-docker inspect --format '{{json .State.Health}}' unraid-cache-cleaner
+docker inspect --format '{{json .State.Health}}' salvagarr
 ```
 
 To run the container without the check, add `--no-healthcheck` to `docker run` (on Unraid, to **Extra Parameters**).
@@ -413,7 +413,7 @@ unraid-cache-cleaner plex-duplicates
 In a configured container:
 
 ```bash
-docker exec unraid-cache-cleaner unraid-cache-cleaner plex-duplicates --json-only
+docker exec salvagarr salvagarr plex-duplicates --json-only
 ```
 
 With no section override, the command auto-detects movie and TV libraries. `PLEX_SECTIONS` accepts comma-separated library section IDs. CLI flags are:
@@ -755,7 +755,7 @@ docker exec \
   -e RETENTION_ENABLED=true \
   -e LOG_LEVEL=INFO \
   -e RETENTION_RULES='Darkpeers|darkpeers.org|6|1.0' \
-  unraid-cache-cleaner unraid-cache-cleaner scan
+  salvagarr salvagarr scan
 ```
 
 Its output shows every decision, and `last-run.json` holds them until the service's next cycle replaces it. An Unraid container installed before this feature does not get the new fields from a template refresh; add the three variables in **Edit Container**.
@@ -814,16 +814,18 @@ Each decision is a `retention-remove` row with the torrent's content path and si
 GitHub Actions publishes:
 
 ```text
-ghcr.io/bwbama85/unraid-cache-cleaner:latest
-ghcr.io/bwbama85/unraid-cache-cleaner:vX.Y.Z
-ghcr.io/bwbama85/unraid-cache-cleaner:sha-<commit>
+ghcr.io/bwbama85/salvagarr:latest
+ghcr.io/bwbama85/salvagarr:vX.Y.Z
+ghcr.io/bwbama85/salvagarr:sha-<commit>
 ```
 
-`latest` moves with every push to `main` (those builds are not signed) and with every release tag. A release build pushes its image and tags first and then tries to sign the digest, so a release image can be unsigned for a while, or for good if signing fails; check that the workflow's signing step succeeded and verify the exact digest you deploy. The bundled Unraid template installs `:latest`, so it needs no edit per release; pin a release tag in the template yourself if you want fixed versions. Release tags are SemVer builds; tag signing began with `v1.1.0`. A registry tag can be moved, so pin the image digest when strict reproducibility matters. The current workflow builds the GitHub-hosted runner's Linux/amd64 image and does not declare a multi-platform build.
+`latest` moves with every push to `main` (those builds are not signed) and with every release tag. A release build pushes its image and tags first and then tries to sign the digest, so a release image can be unsigned for a while, or for good if signing fails; check that the workflow's signing step succeeded and verify the exact digest you deploy. The bundled Unraid template installs `:latest`, so it needs no edit per release; pin a release tag in the template yourself if you want fixed versions. Release tags are SemVer builds; tag signing began with `v1.1.0`. Releases up to `v1.2.0` are under the project's old name, `ghcr.io/bwbama85/unraid-cache-cleaner`. A registry tag can be moved, so pin the image digest when strict reproducibility matters. The current workflow builds the GitHub-hosted runner's Linux/amd64 image and does not declare a multi-platform build.
 
 <a id="docker"></a>
 
 ### Docker service
+
+These commands are for a new install. If the host already runs the project under its old name, `unraid-cache-cleaner`, change only the image of that container: with the names below, a second cleaner would start beside it, with an empty `/config`.
 
 Copy [`.env.example`](.env.example) to a private host file and replace its example credentials and paths. Docker reads that file with `--env-file`; the Python application itself does not automatically load `.env` files.
 
@@ -836,13 +838,13 @@ docker network connect media qbittorrent
 
 ```bash
 docker run -d \
-  --name unraid-cache-cleaner \
+  --name salvagarr \
   --restart unless-stopped \
   --network media \
-  --env-file /opt/unraid-cache-cleaner.env \
-  -v /srv/unraid-cache-cleaner:/config:rw \
+  --env-file /opt/salvagarr.env \
+  -v /srv/salvagarr:/config:rw \
   -v /srv/downloads:/data:rw \
-  ghcr.io/bwbama85/unraid-cache-cleaner:latest service
+  ghcr.io/bwbama85/salvagarr:latest service
 ```
 
 To preview one cleanup scan with the image instead of starting the service, run `scan` once with the same network, env file, and mounts, and force dry-run:
@@ -850,11 +852,11 @@ To preview one cleanup scan with the image instead of starting the service, run 
 ```bash
 docker run --rm \
   --network media \
-  --env-file /opt/unraid-cache-cleaner.env \
+  --env-file /opt/salvagarr.env \
   -e DRY_RUN=true \
-  -v /srv/unraid-cache-cleaner:/config:rw \
+  -v /srv/salvagarr:/config:rw \
   -v /srv/downloads:/data:rw \
-  ghcr.io/bwbama85/unraid-cache-cleaner:latest scan
+  ghcr.io/bwbama85/salvagarr:latest scan
 ```
 
 The `--network media` examples assume qBittorrent is on the same user-defined Docker network and `QBITTORRENT_URL` uses its container name. Otherwise remove the option and set the URL to a host/LAN IP plus qBittorrent's published WebUI port.
@@ -867,7 +869,7 @@ To run only the web UI, read-only and with no qBittorrent credentials or downloa
 docker run --rm -p 8080:8080 \
   -e WEB_BIND_ADDRESS=0.0.0.0 \
   -v /mnt/user/appdata/unraid-cache-cleaner:/config \
-  ghcr.io/bwbama85/unraid-cache-cleaner:latest web
+  ghcr.io/bwbama85/salvagarr:latest web
 ```
 
 A minimal Compose service for the cleaner is equivalent to the `service` example above:
@@ -875,14 +877,14 @@ A minimal Compose service for the cleaner is equivalent to the `service` example
 ```yaml
 services:
   cleaner:
-    image: ghcr.io/bwbama85/unraid-cache-cleaner:latest
-    container_name: unraid-cache-cleaner
+    image: ghcr.io/bwbama85/salvagarr:latest
+    container_name: salvagarr
     restart: unless-stopped
     command: service
     env_file:
-      - /opt/unraid-cache-cleaner.env
+      - /opt/salvagarr.env
     volumes:
-      - /srv/unraid-cache-cleaner:/config:rw
+      - /srv/salvagarr:/config:rw
       - /srv/downloads:/data:rw
     networks:
       - media
@@ -900,7 +902,7 @@ The external `media` network must already exist and qBittorrent must also be att
 Build the current checkout locally with:
 
 ```bash
-docker build -t unraid-cache-cleaner .
+docker build -t salvagarr .
 ```
 
 <a id="local"></a>
@@ -933,7 +935,7 @@ The path overrides avoid the container-oriented `/config` defaults on a normal w
 
 ### Unraid
 
-Use the [Quick Start](#quick-start-on-unraid). Additional deployment background is in [docs/unraid.md](docs/unraid.md), and the bundled template is [contrib/unraid-cache-cleaner.xml](contrib/unraid-cache-cleaner.xml); the README is the current reference for newly added options.
+Use the [Quick Start](#quick-start-on-unraid). Additional deployment background is in [docs/unraid.md](docs/unraid.md), and the bundled template is [contrib/salvagarr.xml](contrib/salvagarr.xml); the README is the current reference for newly added options.
 
 ## Operations and Troubleshooting
 
@@ -956,7 +958,7 @@ The optional `/healthz` route only checks HTTP-listener liveness. It does not va
 | --- | --- |
 | `Name or service not known` for qBittorrent | Put both containers on the same user-defined network, or use the Unraid/LAN IP and published WebUI port |
 | `CERTIFICATE_VERIFY_FAILED` from a service with a certificate of your own CA, after an image update | The image's Python 3.15 checks more of a certificate than 3.12 did, and the message says what is missing, such as `CA cert does not include key usage extension` or `Missing Authority Key Identifier`. Make both certificates again, the CA's first. With OpenSSL (macOS's own `openssl` refuses this), from the CA's key and with the same subject: `openssl req -x509 -key ca.key -subj "/CN=…" -days 3650 -addext keyUsage=critical,keyCertSign,cRLSign -out ca.crt`. Then issue the service's certificate from the new CA, with `authorityKeyIdentifier=keyid`. Install it in the service, replace the copy of the CA that the cleaner trusts, and restart the cleaner. Or set that service's `*_VERIFY_TLS=false` and give its URL as `https://` |
-| The container is shown as `unhealthy` | `docker inspect --format '{{json .State.Health}}' unraid-cache-cleaner` shows what the last checks printed, or that they timed out; `docker exec unraid-cache-cleaner unraid-cache-cleaner healthcheck` gives the verdict as it is now. [Health check](#health-check) says what each reason means |
+| The container is shown as `unhealthy` | `docker inspect --format '{{json .State.Health}}' salvagarr` shows what the last checks printed, or that they timed out; `docker exec salvagarr salvagarr healthcheck` gives the verdict as it is now. [Health check](#health-check) says what each reason means |
 | No valid watch roots | Confirm the host bind exists and the cleaner's in-container target exactly matches the path qBittorrent reports |
 | Live torrent data appears orphaned | Stop at dry-run; compare both containers' mounts and qBittorrent `content_path` values |
 | Candidates exist but eligible count is zero | Wait for both `ORPHAN_GRACE_SECONDS` and `MIN_FILE_AGE_SECONDS`; the first observation starts the grace clock |
@@ -973,7 +975,7 @@ The optional `/healthz` route only checks HTTP-listener liveness. It does not va
 
 ### Diagnostic scripts
 
-The repository contains five host-side scripts, not copied into the container image. None of them deletes watched media. `fresh-check.sh` needs explicit `WATCH_PATHS` and runs the cleaner's scan inside the container, built as `scan` builds it, with `DRY_RUN=true` forced for that run, and before that refuses unless the container's `DRY_RUN` resolves to true as the service parses it (unset counts as true; an empty or invalid value is refused, as the service refuses to start with it). `DRY_RUN` is judged on its own: when another setting is invalid, the scan step fails on it as the scan command would (exit 3). It also updates the cleaner's dry-run candidate state, but does not write `last-run.json`. Clone/download the repository on the Unraid host, then run them from `scripts/`. The example requires host `git`.
+The repository contains five host-side scripts, not copied into the container image. None of them deletes watched media. `fresh-check.sh` needs explicit `WATCH_PATHS` and runs the cleaner's scan inside the container, built as `scan` builds it, with `DRY_RUN=true` forced for that run, and before that refuses unless the container's `DRY_RUN` resolves to true as the service parses it (unset counts as true; an empty or invalid value is refused, as the service refuses to start with it). `DRY_RUN` is judged on its own: when another setting is invalid, the scan step fails on it as the scan command would (exit 3). It also updates the cleaner's dry-run candidate state, but does not write `last-run.json`. Clone/download the repository on the Unraid host, then run them from `scripts/`, each with the name of your container: without it, they look for `unraid-cache-cleaner`, the project's old name. The example requires host `git`.
 
 | Script | Purpose |
 | --- | --- |
@@ -986,22 +988,22 @@ The repository contains five host-side scripts, not copied into the container im
 ```bash
 git clone https://github.com/BWBama85/unraid-cache-cleaner.git
 cd unraid-cache-cleaner/scripts
-CLEANER=unraid-cache-cleaner QBIT=qbittorrent bash inspect-mounts.sh
-CONTAINER=unraid-cache-cleaner bash diagnose-unraid.sh
-CONTAINER=unraid-cache-cleaner bash fresh-check.sh
-CONTAINER=unraid-cache-cleaner bash why-not-eligible.sh
-CONTAINER=unraid-cache-cleaner bash disk-space-audit.sh
-SHOW_PATHS=1 bash why-not-eligible.sh   # also show stored paths (see below)
+CLEANER=salvagarr QBIT=qbittorrent bash inspect-mounts.sh
+CONTAINER=salvagarr bash diagnose-unraid.sh
+CONTAINER=salvagarr bash fresh-check.sh
+CONTAINER=salvagarr bash why-not-eligible.sh
+CONTAINER=salvagarr bash disk-space-audit.sh
+CONTAINER=salvagarr SHOW_PATHS=1 bash why-not-eligible.sh   # also show stored paths (see below)
 ```
 
-These scripts are diagnostic aids, not a substitute for reviewing the full report. `why-not-eligible.sh` and `disk-space-audit.sh` perform no cleanup and open the state database read-only, though SQLite may create its `-wal`/`-shm` sidecar files beside it; their analysis inside the container exits with a failure when it has not finished after five minutes (a FIFO at a path it reads, a mount that stops answering). That deadline is best effort: it does not cover Docker itself (a Docker daemon that stops responding can still hold the script), and a process stuck in uninterruptible kernel I/O, as on some hung network mounts, may not exit until that I/O returns. The audit reads the state database before the saved last-run report, so a report it cannot parse does not hide the candidate totals. `fresh-check.sh` stops when its scan fails (for example, qBittorrent unreachable); its summary comes from the scan it just ran, never from `last-run.json`. `fresh-check.sh`, `why-not-eligible.sh` and `disk-space-audit.sh` run the cleaner's own code inside the container (its configuration and defaults, and for `fresh-check.sh` the scan itself), so run them against an image from the same release as the scripts; each exits non-zero when its analysis fails. `fresh-check.sh` does not echo its scan's log or error text, which can carry the qBittorrent URL. Its exit codes: 1 a refusal, a sample whose `lstat` fails (a sample that is gone or no longer a regular file is reported and skipped, without failing the check), or an incomplete summary (a would-delete file outside the scan's roots, added by another scan in between, is previewed and recorded like any other but leaves the folder summary incomplete; a row with an invalid stored path, size or time is withheld from the preview, so it is never recorded in the actions history, and an invalid size also withholds the byte total); 3 the scan failed, and it prints the command to rerun the scan yourself; 4 the scan (or its archive discovery, with extraction on) skipped a watch root that is missing, not a directory or cannot be listed (also when no root was left to scan), with guidance to check the root's mount and permissions instead. Those are the check's own statuses; any other non-zero status comes from Docker or from the scan process being stopped (137, for example, when the container kills it for exceeding its memory limit). By default the three scripts show no path read from the saved report, the state database or the scan's result, and `why-not-eligible.sh` and `disk-space-audit.sh` show no configured `STATE_DB_PATH` or `REPORT_PATH` either (one that is a SQLite URI is named as a URI, never shown); each prints as `<path not shown; SHOW_PATHS=1 shows it>`, because a URL pasted into `WATCH_PATHS` can leave a credential fragment that the service saved as a watch root, and nothing in the stored text tells it apart from a real folder. Set `SHOW_PATHS=1` to see them (for example `SHOW_PATHS=1 bash why-not-eligible.sh`) once you have checked that no URL was ever pasted into `WATCH_PATHS`. Even then they never display a path containing `:`, `?`, `@` or `=`, or starting with `//`, since it may hold a URL with credentials (a configured path is checked as written as well as after the service normalizes it); a real name with those characters is hidden too. `fresh-check.sh` does not update the saved report, so the audit's candidate figures can reflect a later scan than its report roots. `inspect-mounts.sh` assumes the conventional `/data` destination, and `diagnose-unraid.sh` needs an existing `last-run.json`.
+These scripts are diagnostic aids, not a substitute for reviewing the full report. `why-not-eligible.sh` and `disk-space-audit.sh` perform no cleanup and open the state database read-only, though SQLite may create its `-wal`/`-shm` sidecar files beside it; their analysis inside the container exits with a failure when it has not finished after five minutes (a FIFO at a path it reads, a mount that stops answering). That deadline is best effort: it does not cover Docker itself (a Docker daemon that stops responding can still hold the script), and a process stuck in uninterruptible kernel I/O, as on some hung network mounts, may not exit until that I/O returns. The audit reads the state database before the saved last-run report, so a report it cannot parse does not hide the candidate totals. `fresh-check.sh` stops when its scan fails (for example, qBittorrent unreachable); its summary comes from the scan it just ran, never from `last-run.json`. `fresh-check.sh`, `why-not-eligible.sh` and `disk-space-audit.sh` run the cleaner's own code inside the container (its configuration and defaults, and for `fresh-check.sh` the scan itself), so run them against an image from the same release as the scripts; each exits non-zero when its analysis fails. `fresh-check.sh` does not echo its scan's log or error text, which can carry the qBittorrent URL. Its exit codes: 1 a refusal, a sample whose `lstat` fails (a sample that is gone or no longer a regular file is reported and skipped, without failing the check), or an incomplete summary (a would-delete file outside the scan's roots, added by another scan in between, is previewed and recorded like any other but leaves the folder summary incomplete; a row with an invalid stored path, size or time is withheld from the preview, so it is never recorded in the actions history, and an invalid size also withholds the byte total); 3 the scan failed, and it prints the command to rerun the scan yourself; 4 the scan (or its archive discovery, with extraction on) skipped a watch root that is missing, not a directory or cannot be listed (also when no root was left to scan), with guidance to check the root's mount and permissions instead. Those are the check's own statuses; any other non-zero status comes from Docker or from the scan process being stopped (137, for example, when the container kills it for exceeding its memory limit). By default the three scripts show no path read from the saved report, the state database or the scan's result, and `why-not-eligible.sh` and `disk-space-audit.sh` show no configured `STATE_DB_PATH` or `REPORT_PATH` either (one that is a SQLite URI is named as a URI, never shown); each prints as `<path not shown; SHOW_PATHS=1 shows it>`, because a URL pasted into `WATCH_PATHS` can leave a credential fragment that the service saved as a watch root, and nothing in the stored text tells it apart from a real folder. Set `SHOW_PATHS=1` to see them (for example `CONTAINER=salvagarr SHOW_PATHS=1 bash why-not-eligible.sh`) once you have checked that no URL was ever pasted into `WATCH_PATHS`. Even then they never display a path containing `:`, `?`, `@` or `=`, or starting with `//`, since it may hold a URL with credentials (a configured path is checked as written as well as after the service normalizes it); a real name with those characters is hidden too. `fresh-check.sh` does not update the saved report, so the audit's candidate figures can reflect a later scan than its report roots. `inspect-mounts.sh` assumes the conventional `/data` destination, and `diagnose-unraid.sh` needs an existing `last-run.json`.
 
 ### Upgrades, backups, and rollback
 
 - Back up the entire `/config` directory with the container stopped before a major upgrade or downgrade, plus any state, report or cache path you moved outside it (see [Persistent data](#persistent-data)).
-- On Unraid, use the Docker update flow to pull and recreate the image. Refreshing the XML template does not automatically add newly introduced optional variables to an already-saved container; add desired opt-ins in **Edit Container**.
+- On Unraid, use the Docker update flow to pull and recreate the image. It finds nothing new for a container that still has the old image, `ghcr.io/bwbama85/unraid-cache-cleaner`: change its **Repository** first. Refreshing the XML template does not automatically add newly introduced optional variables to an already-saved container; add desired opt-ins in **Edit Container**.
 - With Docker/Compose, pull the chosen image and recreate the container while preserving the same mounts and environment configuration.
-- Pin a release tag for predictable upgrades or a digest for strict reproducibility. To roll back, recreate with the previous tag/digest and the same `/config`; retain the pre-upgrade backup in case an older version cannot interpret newer state.
+- Pin a release tag for predictable upgrades or a digest for strict reproducibility. To roll back, recreate with the previous tag/digest and the same `/config` (releases up to `v1.2.0` are at `ghcr.io/bwbama85/unraid-cache-cleaner`, and their command is `unraid-cache-cleaner`); retain the pre-upgrade backup in case an older version cannot interpret newer state.
 - State schema additions are applied automatically on startup. Do not delete `state.sqlite3` merely to update—the database carries the cleanup grace history and audits.
 
 ### Releases
@@ -1028,11 +1030,11 @@ Tagged images from `v1.1.0` onward are signed keylessly with GitHub Actions OIDC
 ```bash
 cosign verify \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-  --certificate-identity-regexp "(?i)^https://github\.com/BWBama85/unraid-cache-cleaner/\.github/workflows/publish\.yml@refs/tags/v" \
-  ghcr.io/bwbama85/unraid-cache-cleaner:vX.Y.Z
+  --certificate-identity-regexp "(?i)^https://github\.com/BWBama85/salvagarr/\.github/workflows/publish\.yml@refs/tags/v" \
+  ghcr.io/bwbama85/salvagarr:vX.Y.Z
 ```
 
-A successful verification prints the signed claims and exits `0`; an unsigned image, a tampered one, or one not signed by this repository's publish workflow fails with a nonzero exit.
+A successful verification prints the signed claims and exits `0`; an unsigned image, a tampered one, or one not signed by this repository's publish workflow fails with a nonzero exit. `v1.1.0` and `v1.2.0` were published and signed under the project's old name: for them, put `unraid-cache-cleaner` in place of `salvagarr` in both lines of the command that name it.
 
 ## Development
 
@@ -1064,7 +1066,7 @@ See [docs/architecture.md](docs/architecture.md) for component design, [CHANGELO
 - `tests/`: unit and integration-style tests using local fakes and temporary files
 - `docs/architecture.md`: design and failure-model notes
 - `docs/unraid.md`: detailed Unraid deployment and diagnostics
-- `contrib/unraid-cache-cleaner.xml`: Unraid container template
+- `contrib/salvagarr.xml`: Unraid container template
 - `scripts/`: template installer, diagnostics, and release/changelog helpers
 - `.github/workflows/`: CI and GHCR publication/signing
 
