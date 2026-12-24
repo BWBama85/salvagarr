@@ -14,8 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from _fake_http import FakeHTTPHandler as _FakeHTTPHandler
 from _fake_http import FakeHTTPResponse as _FakeHTTPResponse
-from unraid_cache_cleaner.models import PlexSection
-from unraid_cache_cleaner.plex import PlexClient, PlexClientError
+from salvagarr.models import PlexSection
+from salvagarr.plex import PlexClient, PlexClientError
 
 
 class _FakeResponse:
@@ -249,7 +249,7 @@ class PlexClientTests(unittest.TestCase):
         opener = _RecordingOpener(_raiser(_http_error(404, b"no such section")))
         client = _client(opener)
 
-        with self.assertLogs("unraid_cache_cleaner.plex", level="WARNING"):
+        with self.assertLogs("salvagarr.plex", level="WARNING"):
             result = client.fetch_duplicates("99", 1)
 
         self.assertEqual(result, [])

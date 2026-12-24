@@ -11,9 +11,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from unraid_cache_cleaner.extractor import CLAIM_BUSY, CLAIM_DONE, CLAIM_NEW
-from unraid_cache_cleaner.models import ActionRecord
-from unraid_cache_cleaner.state import (
+from salvagarr.extractor import CLAIM_BUSY, CLAIM_DONE, CLAIM_NEW
+from salvagarr.models import ActionRecord
+from salvagarr.state import (
     _CLEANUP_ROWS,
     _WEB_RECLAIM_ROWS,
     CleanupStateReader,

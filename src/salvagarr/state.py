@@ -56,7 +56,7 @@ _BUSY_TIMEOUT_SECONDS = 30.0
 CLAIM_TTL_SECONDS = 7200
 
 #: SQL ``LIKE`` prefix selecting only the web GUI's reclaim audit rows (written by
-#: :class:`~unraid_cache_cleaner.web_actions.ReclaimService` as ``web-reclaim:*``),
+#: :class:`~salvagarr.web_actions.ReclaimService` as ``web-reclaim:*``),
 #: so the read-only history endpoint never surfaces the cleaner's/extractor's own
 #: rows in the shared ``actions`` table.
 _WEB_RECLAIM_LIKE = "web-reclaim:%"

@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from unraid_cache_cleaner.web_rescan import (  # noqa: E402
+from salvagarr.web_rescan import (  # noqa: E402
     RESCAN_ALREADY_RUNNING,
     RESCAN_STARTED,
     RESULT_FAILED,

@@ -33,14 +33,14 @@ from .pages import logs as logs_page
 LOGGER = logging.getLogger(__name__)
 
 #: ``() -> {"candidates", "candidate_count", "actions"}`` or ``None``; shaped to accept
-#: :class:`~unraid_cache_cleaner.state.CleanupStateReader`.
+#: :class:`~salvagarr.state.CleanupStateReader`.
 CleanupStateProvider = Callable[[], Optional[dict]]
 
 #: ``() -> (status, report)``; shaped to accept :class:`RunReportReader`.
 RunReportProvider = Callable[[], Tuple[str, Optional[dict]]]
 
 #: ``() -> {"archives", "outputs", "outcomes"}`` or ``None``; shaped to accept
-#: :class:`~unraid_cache_cleaner.state.ExtractionLedgerReader`.
+#: :class:`~salvagarr.state.ExtractionLedgerReader`.
 ExtractionLedgerProvider = Callable[[], Optional[dict]]
 
 def _iso(epoch: Optional[float]) -> Optional[str]:

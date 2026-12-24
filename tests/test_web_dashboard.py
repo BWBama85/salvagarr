@@ -12,22 +12,22 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from unraid_cache_cleaner.models import ActionRecord, FileRecord  # noqa: E402
-from unraid_cache_cleaner.state import (  # noqa: E402
+from salvagarr.models import ActionRecord, FileRecord  # noqa: E402
+from salvagarr.state import (  # noqa: E402
     CleanupStateReader,
     ExtractionLedgerReader,
     WebActionHistoryReader,
 )
-from unraid_cache_cleaner.web import (  # noqa: E402
+from salvagarr.web import (  # noqa: E402
     DuplicateReportViewer,
     OperationsViewer,
     default_operations,
     file_report_provider,
 )
-from unraid_cache_cleaner.web.components import _fmt_bytes  # noqa: E402
-from unraid_cache_cleaner.web.dashboard import ACTIVITY_ROWS, _ledger, dashboard_payload  # noqa: E402
-from unraid_cache_cleaner.web.operations import RunReportReader  # noqa: E402
-from unraid_cache_cleaner.web.pages.dashboard import render_dashboard_html  # noqa: E402
+from salvagarr.web.components import _fmt_bytes  # noqa: E402
+from salvagarr.web.dashboard import ACTIVITY_ROWS, _ledger, dashboard_payload  # noqa: E402
+from salvagarr.web.operations import RunReportReader  # noqa: E402
+from salvagarr.web.pages.dashboard import render_dashboard_html  # noqa: E402
 
 import test_web_actions as wa  # noqa: E402
 import test_web_operations as wo  # noqa: E402
@@ -262,9 +262,9 @@ class DashboardApiTests(_Dashboard):
 
     def test_an_extraction_ledger_that_fails_costs_nothing_else(self) -> None:
         self.write_run()
-        with self.assertLogs("unraid_cache_cleaner.web.operations", "WARNING"):
+        with self.assertLogs("salvagarr.web.operations", "WARNING"):
             self.assertFalse(self.payload(**self.sources(failed_extractions=lambda: 1 // 0))["first_run"])
-        with self.assertLogs("unraid_cache_cleaner.web.operations", "WARNING"):
+        with self.assertLogs("salvagarr.web.operations", "WARNING"):
             self.assertTrue(self.payload(operations=OperationsViewer(extraction_has_rows=lambda: 1 // 0))["first_run"])
 
     def test_recent_activity_is_the_ten_newest_of_both_histories(self) -> None:

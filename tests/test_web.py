@@ -22,7 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from unraid_cache_cleaner.web import (
+from salvagarr.web import (
     DuplicateReportServer,
     DuplicateReportViewer,
     build_server,
@@ -32,7 +32,7 @@ from unraid_cache_cleaner.web import (
     render_reclaim_notice_html,
     render_report_html,
 )
-from unraid_cache_cleaner.web.security import (
+from salvagarr.web.security import (
     _effective_allowed_hosts,
     _host_allowed,
     _host_only,
@@ -41,7 +41,7 @@ from unraid_cache_cleaner.web.security import (
     _normalized_allowed_origins,
     _request_origin_ok,
 )
-from unraid_cache_cleaner.web_actions import ReclaimResponse, ReclaimResult
+from salvagarr.web_actions import ReclaimResponse, ReclaimResult
 
 GiB = 1024 ** 3
 
@@ -562,7 +562,7 @@ class OriginPolicyTests(unittest.TestCase):
     def test_normalized_allowlist_drops_and_warns_on_bad_entry(self) -> None:
         # A scheme-less entry can't be honored; it is dropped (collapsing toward the
         # weaker Host fallback) and the misconfiguration is logged, not silent.
-        with self.assertLogs("unraid_cache_cleaner.web", level="WARNING") as logs:
+        with self.assertLogs("salvagarr.web", level="WARNING") as logs:
             result = _normalized_allowed_origins(("media.example.com", "https://ok.example:443"))
         self.assertEqual(result, ("https://ok.example",))  # default https port normalized away
         self.assertTrue(any("WEB_ALLOWED_ORIGINS" in line for line in logs.output))
@@ -924,7 +924,7 @@ class BindFailureTests(unittest.TestCase):
         # code, not a raw socket traceback (fail-closed, CLAUDE.md).
         from unittest import mock
 
-        from unraid_cache_cleaner import cli
+        from salvagarr import cli
 
         class _Cfg:
             web_bind_address = "127.0.0.1"

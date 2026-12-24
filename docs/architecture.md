@@ -129,7 +129,7 @@ and passes the visible entries to the renderer, which marks its own path
 `aria-current="page"`. Nav visibility never decides routing or auth — a hidden page's
 route still answers exactly as before. The package `__init__` re-exports the public
 names (`build_server`, `file_report_provider`, `DuplicateReportServer`, the renderers) so
-`cli.py` and callers keep importing `unraid_cache_cleaner.web`.
+`cli.py` and callers keep importing `salvagarr.web`.
 
 The project's **first inbound listener** — every other surface is an outbound
 client. A stdlib `ThreadingHTTPServer` + `BaseHTTPRequestHandler` (no

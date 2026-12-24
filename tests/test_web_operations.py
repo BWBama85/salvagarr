@@ -19,26 +19,27 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from unraid_cache_cleaner import cli, fileio, logbuffer  # noqa: E402
-from unraid_cache_cleaner.logbuffer import RingBufferHandler  # noqa: E402
-from unraid_cache_cleaner.models import ActionRecord, FileRecord  # noqa: E402
-from unraid_cache_cleaner.state import (  # noqa: E402
+from salvagarr import cli, fileio, logbuffer  # noqa: E402
+from salvagarr.logbuffer import RingBufferHandler  # noqa: E402
+from salvagarr.models import ActionRecord, FileRecord  # noqa: E402
+from salvagarr.service import LOGGER as SERVICE_LOGGER  # noqa: E402
+from salvagarr.state import (  # noqa: E402
     CLAIM_TTL_SECONDS,
     CleanupStateReader,
     ExtractionLedgerReader,
     StateStore,
 )
-from unraid_cache_cleaner.web import (  # noqa: E402
+from salvagarr.web import (  # noqa: E402
     DuplicateReportServer,
     DuplicateReportViewer,
     OperationsViewer,
     file_report_provider,
 )
-from unraid_cache_cleaner.web.operations import RunReportReader  # noqa: E402
+from salvagarr.web.operations import RunReportReader  # noqa: E402
 
 import test_extractor as tx  # noqa: E402
 import test_web_actions as wa  # noqa: E402
-from unraid_cache_cleaner.extractor import FUTURE_MTIME_MESSAGE, Extractor  # noqa: E402
+from salvagarr.extractor import FUTURE_MTIME_MESSAGE, Extractor  # noqa: E402
 
 NOW = 1_800_000_000.0
 GRACE = 3600
@@ -291,7 +292,7 @@ class CleanupTests(_Tmp):
         self.assertEqual(len(only_db["candidates"]), 1)
 
     def test_a_malformed_report_is_unavailable_and_does_not_hide_the_database_half(self) -> None:
-        from unraid_cache_cleaner.web import server
+        from salvagarr.web import server
 
         self.store().sync_candidates({Path("/data/x"): FileRecord(Path("/data/x"), 1, NOW)}, NOW)
         config = mock.Mock(
@@ -325,7 +326,7 @@ class CleanupTests(_Tmp):
                 self.assertNotIn("Last run started", html)
 
     def test_a_report_version_is_validated_once_even_under_concurrent_first_reads(self) -> None:
-        from unraid_cache_cleaner.web import operations, server
+        from salvagarr.web import operations, server
 
         (self.dir / "last-run.json").write_text(json.dumps(self.REPORT))
         config = mock.Mock(
@@ -352,7 +353,7 @@ class CleanupTests(_Tmp):
         self.assertEqual(spy.call_count, 1)
 
     def test_a_failed_read_is_unreadable_and_retried(self) -> None:
-        from unraid_cache_cleaner.web import operations
+        from salvagarr.web import operations
 
         report = self.dir / "last-run.json"
         report.write_text(json.dumps(self.REPORT))
@@ -460,7 +461,7 @@ class CleanupTests(_Tmp):
         self.assertIn("ORPHAN_GRACE_SECONDS</code> = 88200 s", ops.render_cleanup_html())
 
     def test_a_read_overtaken_by_a_replacement_is_not_cached(self) -> None:
-        from unraid_cache_cleaner.web import operations
+        from salvagarr.web import operations
 
         report = self.dir / "last-run.json"
         report.write_text('{"a": 1}')
@@ -504,7 +505,7 @@ class CleanupTests(_Tmp):
         self.assertIs(reader(), first, "the restored version is cached")
 
     def test_the_reader_logs_nothing_however_often_a_bad_report_is_polled(self) -> None:
-        from unraid_cache_cleaner.web import operations
+        from salvagarr.web import operations
 
         (self.dir / "last-run.json").write_text("{torn")
         ops = self._ops()
@@ -535,7 +536,7 @@ class CleanupTests(_Tmp):
         self.assertEqual([c["path"] for c in reader()["candidates"]], ["/data/b"])
 
     def test_a_database_swapped_in_during_the_open_is_not_cached_as_the_old_one(self) -> None:
-        from unraid_cache_cleaner import state
+        from salvagarr import state
 
         self.store().sync_candidates({Path("/data/a"): FileRecord(Path("/data/a"), 1, NOW)}, NOW)
         other = self.dir / "other.sqlite3"
@@ -577,7 +578,7 @@ class CleanupTests(_Tmp):
         self.assertFalse(ExtractionLedgerReader(self.db).has_ledger_rows())
 
     def test_a_failed_open_closes_its_connection(self) -> None:
-        from unraid_cache_cleaner import state
+        from salvagarr import state
 
         self.db.write_bytes(b"not a sqlite database" * 100)
         opened = []
@@ -728,7 +729,7 @@ class AtomicReportWriterTests(_Tmp):
         self.assertEqual(os.stat(target).st_mode & 0o777, 0o640)
 
     def test_a_report_swapped_for_a_fifo_after_inspection_is_not_read(self) -> None:
-        from unraid_cache_cleaner.web import operations as viewer
+        from salvagarr.web import operations as viewer
 
         report = self.dir / "last-run.json"
         report.write_text('{"n": 1}')
@@ -747,7 +748,7 @@ class AtomicReportWriterTests(_Tmp):
 
     @unittest.skipUnless(hasattr(os, "O_PATH"), "the pinned read is the Linux path")
     def test_a_swap_after_pinning_reads_the_pinned_file_and_leaves_a_fifo_writer_blocked(self) -> None:
-        from unraid_cache_cleaner.web import operations as viewer
+        from salvagarr.web import operations as viewer
 
         report = self.dir / "last-run.json"
         report.write_text(json.dumps(CleanupTests.REPORT))
@@ -824,8 +825,8 @@ class AtomicReportWriterTests(_Tmp):
         self.assertEqual([p.name for p in self.dir.iterdir()], [target.name])
 
     def test_cleaner_service_writes_through_the_atomic_writer(self) -> None:
-        from unraid_cache_cleaner.models import RunReport
-        from unraid_cache_cleaner.service import CleanerService
+        from salvagarr.models import RunReport
+        from salvagarr.service import CleanerService
 
         config = mock.Mock(report_path=self.dir / "last-run.json")
         service = CleanerService(config, client=mock.Mock(), state_store=mock.Mock())
@@ -834,7 +835,7 @@ class AtomicReportWriterTests(_Tmp):
             protected_dir_count=0, tracked_file_count=0, scanned_file_count=0, orphan_candidate_count=0,
             eligible_count=0, actions=[], warnings=[], errors=[],
         )
-        with mock.patch("unraid_cache_cleaner.service.atomic_write_text", wraps=fileio.atomic_write_text) as spy:
+        with mock.patch("salvagarr.service.atomic_write_text", wraps=fileio.atomic_write_text) as spy:
             service.write_report(report)
         spy.assert_called_once()
         self.assertEqual(json.loads((self.dir / "last-run.json").read_text())["watch_roots"], ["/data"])
@@ -999,8 +1000,8 @@ class ExtractionTests(_Tmp):
         self.assertIsNone(archives["/data/new.rar"]["size"], "a row without a recorded size stays unknown")
 
     def test_each_outcome_carries_the_size_observed_when_its_archive_was_processed(self) -> None:
-        from unraid_cache_cleaner.extractor import ExtractionResult
-        from unraid_cache_cleaner.service import CleanerService
+        from salvagarr.extractor import ExtractionResult
+        from salvagarr.service import CleanerService
 
         first, second = self.dir / "a.rar", self.dir / "b.rar"
         first.write_bytes(b"x" * 123)
@@ -1295,17 +1296,17 @@ class LogsPageTests(unittest.TestCase):
     def setUp(self) -> None:
         self.handler = RingBufferHandler(100)
         for name, level, msg in (
-            ("unraid_cache_cleaner.service", logging.INFO, "Run complete"),
-            ("unraid_cache_cleaner.service", logging.WARNING, "Skipping root"),
-            ("unraid_cache_cleaner.extractor", logging.ERROR, "<script>alert(1)</script>"),
+            ("salvagarr.service", logging.INFO, "Run complete"),
+            ("salvagarr.service", logging.WARNING, "Skipping root"),
+            ("salvagarr.extractor", logging.ERROR, "<script>alert(1)</script>"),
         ):
             self.handler.handle(_record(name, level, msg))
 
     def test_filters_through_http(self) -> None:
         with _serve(OperationsViewer(log_buffer=self.handler, clock=lambda: NOW)) as base:
             warn = json.loads(_fetch(base + "/api/logs?level=warning")[2])
-            svc = json.loads(_fetch(base + "/api/logs?logger=unraid_cache_cleaner.service")[2])
-            both = json.loads(_fetch(base + "/api/logs?level=WARNING&logger=unraid_cache_cleaner.service")[2])
+            svc = json.loads(_fetch(base + "/api/logs?logger=salvagarr.service")[2])
+            both = json.loads(_fetch(base + "/api/logs?level=WARNING&logger=salvagarr.service")[2])
             bogus = json.loads(_fetch(base + "/api/logs?level=LOUD")[2])
             status, headers, page = _fetch(base + "/logs?level=ERROR")
         self.assertEqual([l["level"] for l in warn["lines"]], ["ERROR", "WARNING"])
@@ -1318,12 +1319,13 @@ class LogsPageTests(unittest.TestCase):
         self.assertNotIn("<script>alert(1)</script>", html)
         self.assertNotIn("Run complete", html)
         self.assertIn('<option value="ERROR" selected>', html)
+        self.assertIn(f'placeholder="{SERVICE_LOGGER.name}"', html)  # the example is a name that finds lines
         self.assertIn("form-action 'self'", headers["Content-Security-Policy"])
         self.assertIn("docker logs", html)
 
     def test_a_surrogate_escaped_filename_renders_instead_of_failing(self) -> None:
         name = b"/data/caf\xe9.mkv".decode("utf-8", "surrogateescape")
-        self.handler.handle(_record("unraid_cache_cleaner.service", logging.WARNING, "odd name %s" % name))
+        self.handler.handle(_record("salvagarr.service", logging.WARNING, "odd name %s" % name))
         with _serve(OperationsViewer(log_buffer=self.handler, clock=lambda: NOW)) as base:
             status, _, page = _fetch(base + "/logs")
         html = page.decode("utf-8")
@@ -1343,7 +1345,7 @@ class LogsPageTests(unittest.TestCase):
             latin = sys.exc_info()
         conn.close()
         lat = RingBufferHandler(10, secrets=(token,))
-        record = _record("unraid_cache_cleaner.web_rescan", logging.ERROR, "rescan failed")
+        record = _record("salvagarr.web_rescan", logging.ERROR, "rescan failed")
         record.exc_info = latin
         lat.handle(record)
         self.assertNotIn("cret-9", lat.snapshot()[0]["message"])
@@ -1351,7 +1353,7 @@ class LogsPageTests(unittest.TestCase):
         try:
             raise ValueError("Invalid header value b'X-Plex-Token: tok-123\\n'")
         except ValueError:
-            record = _record("unraid_cache_cleaner.web_rescan", logging.ERROR, "rescan failed with tok-123")
+            record = _record("salvagarr.web_rescan", logging.ERROR, "rescan failed with tok-123")
             record.exc_info = sys.exc_info()
             handler.handle(record)
         (line,) = handler.snapshot()
@@ -1359,7 +1361,7 @@ class LogsPageTests(unittest.TestCase):
         self.assertIn("[redacted]", line["message"])
 
     def test_history_auth_gates_the_logs_even_with_report_auth_off(self) -> None:
-        self.handler.handle(_record("unraid_cache_cleaner.web_actions", logging.INFO, "staging sweep restored /m/x.mkv"))
+        self.handler.handle(_record("salvagarr.web_actions", logging.INFO, "staging sweep restored /m/x.mkv"))
         service = wa._service(wa._untracked_payload())
         ops = OperationsViewer(log_buffer=self.handler, clock=lambda: NOW)
         with _serve(ops, reclaim_service=service, history_auth=True) as base:
@@ -1381,7 +1383,7 @@ class LogsPageTests(unittest.TestCase):
         try:
             raise OSError("cannot reach http://proxy:it's%20pw7q@qbittorrent:8080 (it's pw7q)")
         except OSError:
-            record = _record("unraid_cache_cleaner.service", logging.ERROR, "scan failed")
+            record = _record("salvagarr.service", logging.ERROR, "scan failed")
             record.exc_info = sys.exc_info()
             handler.handle(record)
         with _serve(OperationsViewer(log_buffer=handler, clock=lambda: NOW)) as base:
@@ -1400,7 +1402,7 @@ class LogsPageTests(unittest.TestCase):
         try:
             raise RuntimeError(f"qBittorrent login rejected: HTTP 400: {body}")
         except RuntimeError:
-            record = _record("unraid_cache_cleaner.qbittorrent", logging.ERROR, "login failed")
+            record = _record("salvagarr.qbittorrent", logging.ERROR, "login failed")
             record.exc_info = sys.exc_info()
             handler.handle(record)
         with _serve(OperationsViewer(log_buffer=handler, clock=lambda: NOW)) as base:
@@ -1412,7 +1414,7 @@ class LogsPageTests(unittest.TestCase):
     def test_a_surrogate_escaped_credential_does_not_stop_logging_setup(self) -> None:
         secret = b"tok\xff9".decode("utf-8", "surrogateescape")
         handler = RingBufferHandler(10, secrets=(secret,))
-        handler.handle(_record("unraid_cache_cleaner.cli", logging.WARNING, "using " + secret))
+        handler.handle(_record("salvagarr.cli", logging.WARNING, "using " + secret))
         self.assertEqual(handler.snapshot()[0]["message"], "using [redacted]")
 
     def test_a_url_shaped_token_quoted_in_an_exception_is_redacted_whole(self) -> None:
@@ -1427,7 +1429,7 @@ class LogsPageTests(unittest.TestCase):
             info = sys.exc_info()
         conn.close()
         handler = RingBufferHandler(10, secrets=(token,))
-        record = _record("unraid_cache_cleaner.web_rescan", logging.ERROR, "rescan failed")
+        record = _record("salvagarr.web_rescan", logging.ERROR, "rescan failed")
         record.exc_info = info
         handler.handle(record)
         (line,) = handler.snapshot()
@@ -1436,7 +1438,7 @@ class LogsPageTests(unittest.TestCase):
 
     def test_a_secret_that_is_the_at_sign_cannot_expose_url_credentials(self) -> None:
         handler = RingBufferHandler(10, secrets=("@",))
-        handler.handle(_record("unraid_cache_cleaner.service", logging.ERROR,
+        handler.handle(_record("salvagarr.service", logging.ERROR,
                                "cannot reach https://reader:pw7q@proxy.example/"))
         (line,) = handler.snapshot()
         self.assertNotIn("pw7q", line["message"])
@@ -1444,7 +1446,7 @@ class LogsPageTests(unittest.TestCase):
 
     def test_url_user_information_with_an_apostrophe_is_redacted(self) -> None:
         handler = RingBufferHandler(10)
-        handler.handle(_record("unraid_cache_cleaner.service", logging.ERROR,
+        handler.handle(_record("salvagarr.service", logging.ERROR,
                                "cannot reach https://reader:it's-pw7q@proxy.example/"))
         with _serve(OperationsViewer(log_buffer=handler, clock=lambda: NOW)) as base:
             bodies = (_fetch(base + "/api/logs")[2], _fetch(base + "/logs")[2])
@@ -1457,7 +1459,7 @@ class LogsPageTests(unittest.TestCase):
         try:
             raise OSError("cannot reach http://proxyuser:proxy-pass@qbittorrent:8080/api/v2")
         except OSError:
-            record = _record("unraid_cache_cleaner.service", logging.ERROR, "scan failed")
+            record = _record("salvagarr.service", logging.ERROR, "scan failed")
             record.exc_info = sys.exc_info()
             handler.handle(record)
         with _serve(OperationsViewer(log_buffer=handler, clock=lambda: NOW)) as base:

@@ -18,18 +18,18 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from unraid_cache_cleaner.logbuffer import RingBufferHandler  # noqa: E402
-from unraid_cache_cleaner.web import (  # noqa: E402
+from salvagarr.logbuffer import RingBufferHandler  # noqa: E402
+from salvagarr.web import (  # noqa: E402
     DuplicateReportServer,
     DuplicateReportViewer,
     OperationsViewer,
     render_actions_html,
     render_report_html,
 )
-from unraid_cache_cleaner.web.components import JS_FORMAT_BYTES, _fmt_bytes, _path_html  # noqa: E402
-from unraid_cache_cleaner.web.server import NAV_ENTRIES  # noqa: E402
-from unraid_cache_cleaner.web.pages.duplicates import _INLINE_SCRIPT  # noqa: E402
-from unraid_cache_cleaner.web_rescan import ReportRescanService  # noqa: E402
+from salvagarr.web.components import JS_FORMAT_BYTES, _fmt_bytes, _path_html  # noqa: E402
+from salvagarr.web.server import NAV_ENTRIES  # noqa: E402
+from salvagarr.web.pages.duplicates import _INLINE_SCRIPT  # noqa: E402
+from salvagarr.web_rescan import ReportRescanService  # noqa: E402
 
 import test_web_actions as wa  # noqa: E402
 
@@ -240,8 +240,8 @@ class NavShellTests(unittest.TestCase):
         rescan.trigger()  # spawn never runs it, so the scan stays in flight
         viewer = DuplicateReportViewer(lambda: payload, actions_enabled=True, rescan_enabled=True)
         with mock.patch(
-            "unraid_cache_cleaner.web.server.render_rescan_status_html", side_effect=RuntimeError("boom")
-        ), self.assertLogs("unraid_cache_cleaner.web.server", level="ERROR"):
+            "salvagarr.web.server.render_rescan_status_html", side_effect=RuntimeError("boom")
+        ), self.assertLogs("salvagarr.web.server", level="ERROR"):
             with _serve_viewer(viewer, reclaim_service=service, rescan_service=rescan, inline_script=True) as base:
                 request = urllib.request.Request(base + "/actions/rescan", headers={"X-Action-Token": "tok"})
                 with self.assertRaises(urllib.error.HTTPError) as caught:
@@ -282,7 +282,7 @@ class NavShellTests(unittest.TestCase):
             def has_history(self) -> bool:
                 raise RuntimeError("boom")
 
-        with self.assertLogs("unraid_cache_cleaner.web.server", level="WARNING"):
+        with self.assertLogs("salvagarr.web.server", level="WARNING"):
             with _serve_viewer(Broken(lambda: None)) as base:
                 status, body = _fetch(base + "/duplicates")
         self.assertEqual(status, 200)
@@ -361,7 +361,7 @@ class ByteFormatTests(unittest.TestCase):
         self.assertIn("&hellip;", html)
         self.assertIn(f'<code class="path">{long_path}</code></details>', html)
         # The summary stays rendered when open, so it remains the collapse control.
-        from unraid_cache_cleaner.web.layout import _STYLE
+        from salvagarr.web.layout import _STYLE
         self.assertNotIn("[open] summary { display: none", _STYLE)
 
     def test_non_numeric_is_question_mark(self) -> None:

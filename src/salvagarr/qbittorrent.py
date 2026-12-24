@@ -41,7 +41,7 @@ class QbittorrentClient(JsonHttpClient):
     """Small authenticated client for the qBittorrent WebUI API.
 
     Shares the fail-closed opener + transport taxonomy of
-    :class:`~unraid_cache_cleaner.http_client.JsonHttpClient`, but keeps its own
+    :class:`~salvagarr.http_client.JsonHttpClient`, but keeps its own
     request flow: a session ``CookieJar``, a ``Referer`` header, form-encoded
     POSTs (login, torrent removal), plaintext responses, and a one-shot 403
     re-authentication.

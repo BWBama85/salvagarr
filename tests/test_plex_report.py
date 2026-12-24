@@ -11,17 +11,17 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from unraid_cache_cleaner import arr, dedupe
-from unraid_cache_cleaner.arr import ArrClientError
-from unraid_cache_cleaner.config import Config
-from unraid_cache_cleaner.models import (
+from salvagarr import arr, dedupe
+from salvagarr.arr import ArrClientError
+from salvagarr.config import Config
+from salvagarr.models import (
     DuplicateGroup,
     DuplicateReport,
     MediaCopy,
     PlexSection,
 )
-from unraid_cache_cleaner.plex import build_duplicate_group
-from unraid_cache_cleaner.plex_report import PlexDuplicateReporter
+from salvagarr.plex import build_duplicate_group
+from salvagarr.plex_report import PlexDuplicateReporter
 
 
 # --------------------------------------------------------------------------- #
@@ -567,7 +567,7 @@ class ReporterTests(unittest.TestCase):
             reporter = _reporter(tmp, client)
 
             report = reporter.generate(section_overrides=["99"])
-            with self.assertLogs("unraid_cache_cleaner.plex_report", level="WARNING"):
+            with self.assertLogs("salvagarr.plex_report", level="WARNING"):
                 reporter.log_report(report)
             self.assertIn("warning:", reporter.render_table(report))
 

@@ -926,7 +926,7 @@ unraid-cache-cleaner --help
 To preview a single cleanup scan straight from a checkout without installing, with the same overrides and the qBittorrent settings exported:
 
 ```bash
-DRY_RUN=true PYTHONPATH=src python3 -m unraid_cache_cleaner scan
+DRY_RUN=true PYTHONPATH=src python3 -m salvagarr scan
 ```
 
 The path overrides avoid the container-oriented `/config` defaults on a normal workstation. Install `unar`/`lsar` locally only if you intend to use extraction or run its real-binary test.
@@ -1008,7 +1008,7 @@ These scripts are diagnostic aids, not a substitute for reviewing the full repor
 
 Versioning follows [SemVer](https://semver.org/); the git tag is the single source of truth for a release. Pushing a `vX.Y.Z` tag triggers [`publish.yml`](.github/workflows/publish.yml), which builds, pushes, and signs the versioned image. The first release is `v1.0.0`.
 
-Maintainers cut releases with the `/release` Claude Code skill ([`.claude/skills/release/SKILL.md`](.claude/skills/release/SKILL.md)). It runs preflight (on `main`, clean tree, in sync with `origin/main`, CI green on `HEAD`), bumps the version in `pyproject.toml` and `src/unraid_cache_cleaner/__init__.py` (the client `User-Agent` derives from `__version__`), prepends a `CHANGELOG.md` section, commits and annotated-tags on `main`, pushes, and creates the GitHub Release from that changelog section:
+Maintainers cut releases with the `/release` Claude Code skill ([`.claude/skills/release/SKILL.md`](.claude/skills/release/SKILL.md)). It runs preflight (on `main`, clean tree, in sync with `origin/main`, CI green on `HEAD`), bumps the version in `pyproject.toml` and `src/salvagarr/__init__.py` (the client `User-Agent` derives from `__version__`), prepends a `CHANGELOG.md` section, commits and annotated-tags on `main`, pushes, and creates the GitHub Release from that changelog section:
 
 ```text
 /release [patch|minor|major]     # default: patch
@@ -1060,7 +1060,7 @@ See [docs/architecture.md](docs/architecture.md) for component design, [CHANGELO
 
 ## Project Layout
 
-- `src/unraid_cache_cleaner/`: CLI, cleanup planner/service, seeding retention, API clients, extraction, hashing, duplicate analysis/reporting, state, and web/action code
+- `src/salvagarr/`: CLI, cleanup planner/service, seeding retention, API clients, extraction, hashing, duplicate analysis/reporting, state, and web/action code
 - `tests/`: unit and integration-style tests using local fakes and temporary files
 - `docs/architecture.md`: design and failure-model notes
 - `docs/unraid.md`: detailed Unraid deployment and diagnostics

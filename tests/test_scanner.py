@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # for a run by module name
 
 from _failing_lookup import failing_lookup
-from unraid_cache_cleaner.scanner import scan_filesystem
+from salvagarr.scanner import scan_filesystem
 
 
 class SkippedRootTests(unittest.TestCase):

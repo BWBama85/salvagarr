@@ -12,15 +12,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # for a run by module name
 
 from _failing_lookup import failing_lookup
-from unraid_cache_cleaner.models import ProtectionPlan, TorrentRecord
-from unraid_cache_cleaner.planner import (
+from salvagarr.models import ProtectionPlan, TorrentRecord
+from salvagarr.planner import (
     build_protection_plan,
     find_orphan_candidates,
     map_media_path,
     normalize_path,
     with_protected_files,
 )
-from unraid_cache_cleaner.scanner import scan_filesystem
+from salvagarr.scanner import scan_filesystem
 
 
 class MapMediaPathTests(unittest.TestCase):

@@ -16,14 +16,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from _fake_http import FakeHTTPHandler as _FakeHTTPHandler
 from _fake_http import FakeHTTPResponse as _FakeHTTPResponse
-from unraid_cache_cleaner import arr, dedupe
-from unraid_cache_cleaner.arr import (
+from salvagarr import arr, dedupe
+from salvagarr.arr import (
     ArrClientError,
     RadarrClient,
     SonarrClient,
     annotate,
 )
-from unraid_cache_cleaner.models import DuplicateGroup, MediaCopy
+from salvagarr.models import DuplicateGroup, MediaCopy
 
 GiB = 1024 ** 3
 
@@ -225,7 +225,7 @@ class ArrClientTests(unittest.TestCase):
         series = [{"id": i} for i in range(1, count + 1)]
         client = _sonarr(_RecordingOpener(self._sonarr_responder(series)))
 
-        with self.assertLogs("unraid_cache_cleaner.arr", level="INFO") as cm:
+        with self.assertLogs("salvagarr.arr", level="INFO") as cm:
             client.fetch_tracked_index()
 
         progress = [line for line in cm.output if "indexed" in line]

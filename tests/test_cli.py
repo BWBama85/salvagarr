@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -21,12 +22,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # for a run by module name
 
 from _failing_lookup import failing_lookup
-from unraid_cache_cleaner import cli
-from unraid_cache_cleaner.arr import ArrClientError
-from unraid_cache_cleaner.models import ActionRecord, PlexSection
-from unraid_cache_cleaner.plex import PlexClientError
-from unraid_cache_cleaner.state import StateStore
-from unraid_cache_cleaner.web_actions import StagingSweepReport
+from salvagarr import cli
+from salvagarr.arr import ArrClientError
+from salvagarr.models import ActionRecord, PlexSection
+from salvagarr.plex import PlexClientError
+from salvagarr.state import StateStore
+from salvagarr.web_actions import StagingSweepReport
 
 GiB = 1024 ** 3
 
@@ -133,7 +134,7 @@ class PlexDuplicatesCliTests(unittest.TestCase):
         # Cross-process single-flight (#77): a manual run whose regeneration lock is held
         # (by a concurrent web rescan or another CLI run) skips with exit 0 and writes no
         # report, rather than fanning out to Plex a second time.
-        from unraid_cache_cleaner.web_rescan import (
+        from salvagarr.web_rescan import (
             report_generation_lock,
             report_generation_lock_path,
         )
@@ -372,11 +373,21 @@ class HealthcheckCliTests(unittest.TestCase):
                     (self.dir / "last-run.json").write_text(body)
                 with _env(self.dir), mock.patch.dict(os.environ, {"PYTHONPATH": self.SRC, "LOG_LEVEL": "DEBUG"}):
                     done = subprocess.run(
-                        [sys.executable, "-m", "unraid_cache_cleaner", "healthcheck"],
+                        [sys.executable, "-m", "salvagarr", "healthcheck"],
                         capture_output=True, text=True, timeout=60,
                     )
                 self.assertEqual((done.returncode, done.stderr), (code, ""))
                 self.assertEqual(len(done.stdout.splitlines()), 1, done.stdout)
+
+
+class ConsoleScriptTests(unittest.TestCase):
+    def test_the_old_command_name_runs_the_same_program(self) -> None:
+        pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+        project = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]
+        self.assertEqual(project["name"], "salvagarr")
+        self.assertEqual(
+            project["scripts"], {"salvagarr": "salvagarr.cli:main", "unraid-cache-cleaner": "salvagarr.cli:main"}
+        )
 
 
 class HelpTests(unittest.TestCase):
@@ -395,7 +406,7 @@ class LoggingTests(unittest.TestCase):
         code = """
 import errno, importlib.machinery, logging, os, sys
 sys.path.insert(0, sys.argv[1])
-from unraid_cache_cleaner import cli
+from salvagarr import cli
 
 def unreadable(self, path):
     raise OSError(errno.EIO, os.strerror(errno.EIO), path)

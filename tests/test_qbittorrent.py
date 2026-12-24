@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _fake_http import FakeHTTPHandler as _FakeHTTPHandler
 from _fake_http import FakeHTTPResponse as _FakeHTTPResponse
-from unraid_cache_cleaner.qbittorrent import QbittorrentClient, QbittorrentClientError
+from salvagarr.qbittorrent import QbittorrentClient, QbittorrentClientError
 
 
 # --------------------------------------------------------------------------- #

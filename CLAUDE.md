@@ -8,7 +8,7 @@ Guidance for Claude Code (and any agent) working in this repo. The safety rules 
 
 ## Architecture
 
-Single package: `src/unraid_cache_cleaner/`.
+Single package: `src/salvagarr/`.
 
 | Module | Responsibility |
 | --- | --- |
@@ -48,7 +48,7 @@ python3 -m unittest discover -s tests -v
 # Fast syntax check
 python3 -m compileall -q src tests
 # Run locally
-PYTHONPATH=src python3 -m unraid_cache_cleaner scan
+PYTHONPATH=src python3 -m salvagarr scan
 ```
 
 There is **no** typecheck or lint tooling (stdlib-only, minimal). The baseline `Check:` line in `AGENTS.md` runs `compileall` + `unittest`.

@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from unraid_cache_cleaner.http_redirect import HostBoundRedirectHandler, build_handler
+from salvagarr.http_redirect import HostBoundRedirectHandler, build_handler
 
 
 class _Boom(RuntimeError):

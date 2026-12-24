@@ -14,10 +14,10 @@ from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from unraid_cache_cleaner.config import Config
-from unraid_cache_cleaner.models import ActionRecord, TorrentRecord
-from unraid_cache_cleaner.qbittorrent import QbittorrentClient, QbittorrentClientError
-from unraid_cache_cleaner.retention import (
+from salvagarr.config import Config
+from salvagarr.models import ActionRecord, TorrentRecord
+from salvagarr.qbittorrent import QbittorrentClient, QbittorrentClientError
+from salvagarr.retention import (
     BY_NONE,
     BY_RATIO,
     BY_SEED_TIME,
@@ -506,7 +506,7 @@ class RetentionPassTests(unittest.TestCase):
         if client.torrents is None:  # nothing changed since the pass was given its list
             client.torrents = list(torrents)
         retention = RetentionPass(client, settings, lambda: NOW)  # type: ignore[arg-type]
-        with self.assertLogs("unraid_cache_cleaner.retention", "INFO") as logs:
+        with self.assertLogs("salvagarr.retention", "INFO") as logs:
             actions, errors = retention.run(torrents)
         self.assertTrue(all(action.action == "retention-remove" for action in actions))
         self.assertNotIn(PASSKEY, repr((actions, errors, logs.output)))
@@ -524,7 +524,7 @@ class RetentionPassTests(unittest.TestCase):
         client = FakeClient()
         outcomes, _actions, errors, logs = self._run(client, _torrent("a"), _torrent("b"), dry_run=True)
         self.assertEqual((outcomes, errors), (dict.fromkeys("ab", "would_remove"), []))
-        self.assertTrue(logs[0].startswith("INFO:unraid_cache_cleaner.retention:Retention would_remove a: "), logs[0])
+        self.assertTrue(logs[0].startswith("INFO:salvagarr.retention:Retention would_remove a: "), logs[0])
         self.assertEqual(client.calls, [("trackers", "a"), ("trackers", "b")])
 
     def test_a_met_obligation_is_removed_and_explained(self) -> None:
@@ -544,7 +544,7 @@ class RetentionPassTests(unittest.TestCase):
             ActionRecord(Path("/data/c"), "retention-remove", "removed", 1234,
                          "c: Strict: ratio met (hash=id-c, seeding_time=60, ratio=2.0)"),
         ])
-        self.assertEqual(logs[0], f"INFO:unraid_cache_cleaner.retention:Retention removed {actions[0].message}")
+        self.assertEqual(logs[0], f"INFO:salvagarr.retention:Retention removed {actions[0].message}")
 
     def test_what_cannot_be_judged_is_refused_and_logged_with_its_reason(self) -> None:
         mixed = _announce("tracker.torrentleech.org", "tracker.example", "tracker.tleechreload.org")
@@ -694,7 +694,7 @@ class RetentionPassTests(unittest.TestCase):
                 self.assertEqual((outcomes, client.removed), ({"a": "removed", "b": "failed"}, ["a", "b"]))
                 self.assertEqual("may have removed" in actions[1].message, doubt)
                 self.assertEqual(errors, [f"Retention pass stopped with 1 of 3 torrents left: {error}"])
-                self.assertEqual(logs[-2], f"ERROR:unraid_cache_cleaner.retention:{errors[0]}")
+                self.assertEqual(logs[-2], f"ERROR:salvagarr.retention:{errors[0]}")
                 self.assertIn("eligible=3 removed=1 would_remove=0 failed=1 refused=0 not_yet=0 left=1 ", logs[-1])
 
     def test_an_http_error_on_a_removal_is_recorded_and_the_pass_goes_on(self) -> None:
@@ -719,7 +719,7 @@ class RetentionPassTests(unittest.TestCase):
     def test_torrents_of_one_name_and_path_are_told_apart_by_their_hashes(self) -> None:
         client = FakeClient()
         same = [_torrent("show", torrent_hash=f"id-{n}") for n in (1, 2, 3)]
-        with self.assertLogs("unraid_cache_cleaner.retention", "WARNING"):
+        with self.assertLogs("salvagarr.retention", "WARNING"):
             actions, _errors = RetentionPass(client, CONFIG).run(same)  # type: ignore[arg-type]
         self.assertEqual(([action.status for action in actions], client.removed), (["refused"] * 3, []))
         for action, own, other in zip(actions, (1, 2, 3), (2, 1, 1)):
@@ -733,7 +733,7 @@ class RetentionPassTests(unittest.TestCase):
                 self.assertEqual((outcomes, client.calls, len(errors)), ({}, [], 1))
                 self.assertIn("Retention pass stopped with 2 of 2 torrents left: qBittorrent ", errors[0])
                 self.assertIn(" other", errors[0])
-                self.assertEqual(logs[0], f"ERROR:unraid_cache_cleaner.retention:{errors[0]}")
+                self.assertEqual(logs[0], f"ERROR:salvagarr.retention:{errors[0]}")
 
     def test_not_yet_makes_no_action_and_one_line_sums_up_the_pass(self) -> None:
         client = FakeClient()
@@ -747,7 +747,7 @@ class RetentionPassTests(unittest.TestCase):
                 self.assertNotIn("early", outcomes)
                 self.assertEqual(
                     [line for line in logs if "Retention pass" in line],
-                    ["INFO:unraid_cache_cleaner.retention:Retention pass: eligible=1 "
+                    ["INFO:salvagarr.retention:Retention pass: eligible=1 "
                      f"{expected} failed=0 refused=2 not_yet=1 left=0 dry_run={dry_run}"],
                 )
 

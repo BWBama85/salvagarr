@@ -26,8 +26,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from unraid_cache_cleaner.models import ActionRecord
-from unraid_cache_cleaner.state import StateStore
+from salvagarr.models import ActionRecord
+from salvagarr.state import StateStore
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
@@ -902,7 +902,7 @@ class DiagnosticScriptTests(unittest.TestCase):
         site = Path(tempfile.mkdtemp(prefix="image-", dir=self.tmp))
         if package:
             shutil.copytree(
-                REPO / "src" / "unraid_cache_cleaner", site / package,
+                REPO / "src" / "salvagarr", site / package,
                 ignore=shutil.ignore_patterns("__pycache__", without),
             )
         # CI installs this checkout into its interpreter, so it is taken off the path here. The
@@ -984,8 +984,8 @@ class DiagnosticScriptTests(unittest.TestCase):
     def test_readers_write_no_bytecode(self) -> None:
         site = self.tmp / "site"
         shutil.copytree(
-            REPO / "src" / "unraid_cache_cleaner",
-            site / "unraid_cache_cleaner",
+            REPO / "src" / "salvagarr",
+            site / "salvagarr",
             ignore=shutil.ignore_patterns("__pycache__"),
         )
 
@@ -1001,7 +1001,7 @@ class DiagnosticScriptTests(unittest.TestCase):
 
         # The same import without -B does write bytecode here, so the check above can see one.
         subprocess.run(
-            [sys.executable, "-c", "import unraid_cache_cleaner.config"],
+            [sys.executable, "-c", "import salvagarr.config"],
             env={"PYTHONPATH": str(site)},
             check=True,
         )
@@ -1695,7 +1695,7 @@ class DiagnosticScriptTests(unittest.TestCase):
 
     # Appended to a test's sitecustomize: the scan fails after its candidate sync.
     FAIL_AFTER_SYNC = (
-        "from unraid_cache_cleaner.service import CleanerService as _CS\n"
+        "from salvagarr.service import CleanerService as _CS\n"
         "def _fail(self, report):\n"
         "    raise OSError('simulated failure after the sync')\n"
         "_CS.log_report = _fail\n"
@@ -1771,7 +1771,7 @@ class DiagnosticScriptTests(unittest.TestCase):
         moved = str(gone) + "-moved"
         if after:
             body = (
-                "import unraid_cache_cleaner.service as service\n"
+                "import salvagarr.service as service\n"
                 "_scan = service.scan_filesystem\n"
                 "def scan(roots, *args, **kwargs):\n"
                 "    result = _scan(roots, *args, **kwargs)\n"
@@ -1782,7 +1782,7 @@ class DiagnosticScriptTests(unittest.TestCase):
             )
         else:
             body = (
-                "from unraid_cache_cleaner.service import CleanerService\n"
+                "from salvagarr.service import CleanerService\n"
                 "_filter = CleanerService._filter_existing_roots\n"
                 "def filt(self, roots):\n"
                 "    kept = _filter(self, roots)\n"
@@ -1855,7 +1855,7 @@ class DiagnosticScriptTests(unittest.TestCase):
         # The root is away only while archive discovery traverses it.
         (hook / "sitecustomize.py").write_text(
             "import os\n"
-            "import unraid_cache_cleaner.extractor as extractor\n"
+            "import salvagarr.extractor as extractor\n"
             "_scan = extractor.scan_filesystem\n"
             "def scan(roots, *args, **kwargs):\n"
             f"    os.rename({str(flaky)!r}, {str(flaky) + '-away'!r})\n"
@@ -1944,7 +1944,7 @@ class DiagnosticScriptTests(unittest.TestCase):
         # this scan's sync, before its eligibility query.
         (hook / "sitecustomize.py").write_text(
             "import os, sqlite3, time\n"
-            "from unraid_cache_cleaner.state import StateStore\n"
+            "from salvagarr.state import StateStore\n"
             "_sync = StateStore.sync_candidates\n"
             f"paths = [({str(elsewhere)!r}, 3), ('relative-secret/x', 5 * 10**9), ('/data/nul\\x00secret', 3),\n"
             f"         ({str(self.data) + '/./dot.mkv'!r}, 3), ({str(self.data / 'frac.mkv')!r}, 1.5),\n"
@@ -2073,7 +2073,7 @@ class DiagnosticScriptTests(unittest.TestCase):
         # Logs the DRY_RUN each configuration load sees.
         (hook / "sitecustomize.py").write_text(
             "import os\n"
-            "from unraid_cache_cleaner.config import Config\n"
+            "from salvagarr.config import Config\n"
             "_from_env = Config.from_env.__func__\n"
             "def from_env(cls):\n"
             "    with open(os.environ['DRY_RUN_LOG'], 'a') as fh:\n"
@@ -2146,18 +2146,18 @@ class DiagnosticScriptTests(unittest.TestCase):
         cases = (
             # The installed package lacks a name the scan imports; the error's text names
             # the module's file.
-            ("ImportError", "import unraid_cache_cleaner.state as state\ndel state.StateExtractionLedger\n"),
+            ("ImportError", "import salvagarr.state as state\ndel state.StateExtractionLedger\n"),
             # An older Config without the method the scan disables and restores.
-            ("AttributeError", "from unraid_cache_cleaner.config import Config\ndel Config.ensure_directories\n"),
+            ("AttributeError", "from salvagarr.config import Config\ndel Config.ensure_directories\n"),
             # A service without the root filter the skipped-root recording wraps.
-            ("AttributeError", "from unraid_cache_cleaner.service import CleanerService\n"
+            ("AttributeError", "from salvagarr.service import CleanerService\n"
                                "del CleanerService._filter_existing_roots\n"),
             # A scan module that does not even compile.
             ("SyntaxError", (
                 "import sys\n"
                 "class _Broken:\n"
                 "    def find_spec(self, name, path=None, target=None):\n"
-                "        if name == 'unraid_cache_cleaner.extractor':\n"
+                "        if name == 'salvagarr.extractor':\n"
                 "            raise SyntaxError('invalid syntax', ('/pkg-zq/extractor.py', 1, 1, 'x'))\n"
                 "sys.meta_path.insert(0, _Broken())\n"
             )),
@@ -2182,11 +2182,11 @@ class DiagnosticScriptTests(unittest.TestCase):
         cases = (
             # The installed package lacks a name that its configuration imports; the error's
             # text names the module's file.
-            ("ImportError", "import unraid_cache_cleaner.retention as retention\ndel retention.parse_rules\n"),
+            ("ImportError", "import salvagarr.retention as retention\ndel retention.parse_rules\n"),
             # It lacks the name the readers take.
-            ("AttributeError", "import unraid_cache_cleaner.config as config\ndel config.Config\n"),
+            ("AttributeError", "import salvagarr.config as config\ndel config.Config\n"),
             # An older Config without the constructor the readers call.
-            ("AttributeError", "from unraid_cache_cleaner.config import Config\ndel Config.from_env\n"),
+            ("AttributeError", "from salvagarr.config import Config\ndel Config.from_env\n"),
         )
         for index, (kind, body) in enumerate(cases):
             hook = self.tmp / f"hook-{index}"
@@ -2203,7 +2203,7 @@ class DiagnosticScriptTests(unittest.TestCase):
                         self.assertNotEqual(result.returncode, 0, output)
                         self.assertIn(f"package does not match the script ({kind})", output)
                         self.assertNotIn("Traceback", result.stderr)
-                        for path in (str(REPO / "src"), "unraid_cache_cleaner/config.py", str(hook)):
+                        for path in (str(REPO / "src"), "salvagarr/config.py", str(hook)):
                             self.assertNotIn(path, output)
 
     def test_fresh_check_hides_a_scheme_relative_root(self) -> None:
@@ -2217,7 +2217,7 @@ class DiagnosticScriptTests(unittest.TestCase):
         hook = self.tmp / "hook"
         hook.mkdir()
         (hook / "sitecustomize.py").write_text(
-            "from unraid_cache_cleaner.state import StateStore\n"
+            "from salvagarr.state import StateStore\n"
             "_sync = StateStore.sync_candidates\n"
             "def sync(self, *args, **kwargs):\n"
             "    _sync(self, *args, **kwargs)\n"
@@ -2243,7 +2243,7 @@ class DiagnosticScriptTests(unittest.TestCase):
         hook.mkdir()
         healthy = self.data / "healthy.mkv"
         (hook / "sitecustomize.py").write_text(
-            "from unraid_cache_cleaner.state import StateStore\n"
+            "from salvagarr.state import StateStore\n"
             "_sync = StateStore.sync_candidates\n"
             "def sync(self, *args, **kwargs):\n"
             "    _sync(self, *args, **kwargs)\n"
