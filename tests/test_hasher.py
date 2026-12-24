@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import sys
@@ -11,7 +12,9 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # for a run by module name
 
+from _failing_lookup import failing_lookup
 from unraid_cache_cleaner import dedupe, hasher
 from unraid_cache_cleaner.models import DuplicateGroup, HashBucket, MediaCopy
 from unraid_cache_cleaner.state import HashCache
@@ -226,6 +229,29 @@ class HashCopyTests(unittest.TestCase):
                 result.error,
             )
 
+    def test_a_link_that_fails_is_raised_and_not_taken_for_a_plain_folder(self) -> None:
+        # The link leads out of the root: taken for a plain folder, the file behind it would be hashed.
+        for calls in (("readlink",), ("readlink", "stat", "lstat")):
+            with self.subTest(calls=calls), tempfile.TemporaryDirectory() as tmpdir:
+                tmp = Path(tmpdir).resolve()
+                fx = _MediaFixture(tmp)
+                outside = tmp / "outside"
+                outside.mkdir()
+                (outside / "secret.mkv").write_bytes(b"x" * 10)
+                os.symlink(outside, fx.root / "sub")
+                with failing_lookup(fx.root / "sub", calls=calls), self.assertRaises(OSError) as raised:
+                    hasher._hash_copy((_copy(1, "sub/secret.mkv", 10),), fx.path_map, hasher.HASH_FULL)
+                self.assertEqual(raised.exception.errno, errno.EIO)
+
+    def test_a_file_that_goes_while_it_is_checked_is_unhashable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fx = _MediaFixture(Path(tmpdir))
+            fx.write("a.mkv", b"x" * 10)
+            with mock.patch.object(Path, "resolve", side_effect=FileNotFoundError(errno.ENOENT, "gone")):
+                result = hasher._hash_copy((_copy(1, "a.mkv", 10),), fx.path_map, hasher.HASH_FULL)
+            self.assertIsNone(result.digest)
+            self.assertIn("not readable", result.error)
+
 
 class ConfirmGroupsTests(unittest.TestCase):
     def _fixture(self, tmpdir: str) -> _MediaFixture:
@@ -373,6 +399,31 @@ class ConfirmGroupsTests(unittest.TestCase):
         out, warnings = hasher.confirm_groups([group], path_map, hasher.HASH_FULL)
         self.assertEqual(out[0].hash_status, "")
         self.assertTrue(any("mounted here" in w for w in warnings))
+
+    def test_a_root_that_cannot_be_looked_up_is_raised_and_does_not_skip_the_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fx = self._fixture(tmpdir)
+            group = _identical_group(_copy(1, "a.mkv", 10), _copy(2, "b.mkv", 10))
+            with failing_lookup(fx.root), self.assertRaises(OSError) as raised:
+                hasher.confirm_groups([group], fx.path_map, hasher.HASH_FULL)
+            self.assertEqual(raised.exception.errno, errno.EIO)
+
+    def test_a_root_that_is_a_link_that_cannot_be_read_is_raised(self) -> None:
+        # Taken for a plain folder, both copies would seem to lie outside it. The group, proven different
+        # before, would come back as never hashed, and one of the two files could be reclaimed.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir).resolve()
+            fx = _MediaFixture(tmp)
+            fx.write("a.mkv", b"X" * 100)
+            fx.write("b.mkv", b"Y" * 100)
+            os.symlink(fx.root, tmp / "link")
+            path_map = ((Path("/plex"), tmp / "link"),)
+            group = _identical_group(_copy(1, "a.mkv", 100), _copy(2, "b.mkv", 100))
+            out, _ = hasher.confirm_groups([group], path_map, hasher.HASH_FULL)
+            self.assertEqual(out[0].classification, dedupe.DIFFERENT)
+            with failing_lookup(tmp / "link", calls=("readlink",)), self.assertRaises(OSError) as raised:
+                hasher.confirm_groups([group], path_map, hasher.HASH_FULL)
+            self.assertEqual(raised.exception.errno, errno.EIO)
 
     def test_zero_byte_copies_confirm(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
