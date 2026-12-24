@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import calendar
 import contextlib
+import errno
 import io
 import json
 import logging
@@ -17,7 +18,9 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # for a run by module name
 
+from _failing_lookup import failing_lookup
 from unraid_cache_cleaner import cli
 from unraid_cache_cleaner.arr import ArrClientError
 from unraid_cache_cleaner.models import ActionRecord, PlexSection
@@ -265,6 +268,20 @@ class ExtractCliTests(unittest.TestCase):
                 code = cli.main(["extract"])
 
             self.assertEqual(code, 3)
+            extractor.assert_not_called()
+
+    def test_a_watch_root_that_cannot_be_looked_up_ends_the_run_before_any_extraction(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            failing = Path(tmpdir) / "failing"
+            failing.mkdir()
+            roots = f"{Path(tmpdir) / 'data'},{failing}"
+            with _extract_env(Path(tmpdir), EXTRACT_ENABLED="true", WATCH_PATHS=roots), failing_lookup(failing), \
+                    mock.patch.object(cli, "Extractor") as extractor, \
+                    mock.patch.object(cli, "StateStore"):
+                with self.assertRaises(OSError) as raised:
+                    cli.main(["extract"])
+
+            self.assertEqual(raised.exception.errno, errno.EIO)
             extractor.assert_not_called()
 
 

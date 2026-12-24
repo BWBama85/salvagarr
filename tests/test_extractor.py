@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -13,7 +14,9 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # for a run by module name
 
+from _failing_lookup import failing_lookup
 from unraid_cache_cleaner.config import Config
 from unraid_cache_cleaner.extractor import (
     Extractor,
@@ -400,6 +403,39 @@ class ExtractorTests(unittest.TestCase):
             self.assertIn(str(fx.watch_root / "rel" / "movie.mkv"), chowned)
             self.assertNotIn(str(fx.watch_root / "rel" / "link.txt"), chowned)
 
+    def test_ownership_never_goes_through_a_folder_link_that_cannot_be_looked_up(self) -> None:
+        for existed in (False, True):
+            with self.subTest(link_existed_before=existed), _Fixture() as fx, contextlib.ExitStack() as mount:
+                fx.write_rar("rel/movie.rar")
+                library = Path(fx._tmp.name) / "library"  # out of the watch tree
+                library.mkdir()
+                (library / "film.mkv").write_text("film")
+                link = fx.watch_root / "rel" / "link"
+                if existed:
+                    link.symlink_to(library)
+
+                class LinkTool(FakeTool):
+                    def extract(self, archive: Path, dest_dir: Path) -> None:
+                        super().extract(archive, dest_dir)
+                        (dest_dir / "subs").mkdir()
+                        (dest_dir / "subs" / "en.srt").write_text("subtitle")
+                        if not existed:
+                            link.symlink_to(library)
+                        mount.enter_context(failing_lookup(link))  # it can still be listed
+
+                chowned: list[str] = []
+                extractor = Extractor(
+                    fx.config(extract_owner="99:100"),
+                    tool=LinkTool(),
+                    chown=lambda path, uid, gid: chowned.append(path),
+                )
+
+                (result,) = extractor.extract_all((fx.watch_root,), dry_run=False)
+
+                self.assertEqual(result.status, "failed")
+                self.assertEqual([path for path in chowned if path.startswith(str(link))], [])
+                self.assertIn(str(fx.watch_root / "rel" / "subs" / "en.srt"), chowned)
+
     def test_chown_failure_is_non_fatal(self) -> None:
         with _Fixture() as fx:
             fx.write_rar("rel/movie.rar")
@@ -540,6 +576,30 @@ class LedgerIdempotencyTests(unittest.TestCase):
             second = Extractor(fx.config(), tool=(tool2 := FakeTool()), ledger=StateExtractionLedger(store))
             self.assertEqual([r.status for r in second.extract_all((fx.watch_root,), dry_run=False)], ["extracted"])
             self.assertEqual(len(tool2.extract_calls), 1)
+
+    def test_an_output_that_cannot_be_looked_up_is_a_failure_and_retries(self) -> None:
+        with _Fixture() as fx:
+            fx.write_rar("rel/movie.rar")
+            media = {fx.watch_root / "rel" / name for name in ("movie.mkv", "extra.mkv")}
+
+            class TwoFileTool(FakeTool):
+                def extract(self, archive: Path, dest_dir: Path) -> None:
+                    super().extract(archive, dest_dir)
+                    (dest_dir / "extra.mkv").write_text("extracted")
+
+                def list_members(self, archive: Path) -> list[Path]:
+                    return [self._member(archive), Path("extra.mkv")]
+
+            store = StateStore(fx.config().state_db_path)
+            extractor = Extractor(fx.config(), tool=TwoFileTool(), ledger=StateExtractionLedger(store))
+
+            with failing_lookup(fx.watch_root / "rel" / "extra.mkv"):
+                (failed,) = extractor.extract_all((fx.watch_root,), dry_run=False)
+            self.assertEqual((failed.status, set(failed.outputs)), ("failed", media))  # both are protected this cycle
+
+            (again,) = extractor.extract_all((fx.watch_root,), dry_run=False)
+            self.assertEqual((again.status, set(again.outputs)), ("extracted", media))
+            self.assertEqual(store.get_protected_extracted_paths(0.0, protect_seconds=10**9), media)
 
     def test_extraction_records_protected_output_files(self) -> None:
         with _Fixture() as fx:

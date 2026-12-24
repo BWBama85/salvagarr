@@ -21,8 +21,9 @@ def normalize_path(path: Union[Path, str]) -> Path:
 _NOTHING_THERE = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG})
 
 
-def stat_or_none(path: Path) -> Optional[os.stat_result]:
-    """The status of the file at ``path``, or ``None`` when nothing is there.
+def stat_or_none(path: Path, *, follow_symlinks: bool = True) -> Optional[os.stat_result]:
+    """The status of what is at ``path``, or ``None`` when nothing is there. With ``follow_symlinks=False``,
+    a link is looked at itself, not what it points to.
 
     Raises ``OSError`` when the lookup itself fails, as on a mount that has gone away. ``Path.exists()``,
     ``is_dir()`` and ``is_symlink()`` hide that: since Python 3.14 they answer ``False`` to every error, and
@@ -30,7 +31,7 @@ def stat_or_none(path: Path) -> Optional[os.stat_result]:
     """
 
     try:
-        return os.stat(path)
+        return os.stat(path, follow_symlinks=follow_symlinks)
     except ValueError:  # a name that no file can have, such as one with a NUL in it
         return None
     except OSError as exc:
