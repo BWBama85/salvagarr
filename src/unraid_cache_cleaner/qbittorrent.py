@@ -197,6 +197,7 @@ class QbittorrentClient(JsonHttpClient):
                     active_time=_number(item.get("time_active")),
                     size=_byte_count(item.get("size")),
                     total_size=_byte_count(item.get("total_size")),
+                    uploaded=_byte_count(item.get("uploaded")),
                     added_at=_number(item.get("added_on")),
                     completed_at=_number(item.get("completion_on")),
                     content_path_reported=bool(item.get("content_path")),
