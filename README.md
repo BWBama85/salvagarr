@@ -951,6 +951,7 @@ The optional `/healthz` route only checks HTTP-listener liveness. It does not va
 | Symptom | Check |
 | --- | --- |
 | `Name or service not known` for qBittorrent | Put both containers on the same user-defined network, or use the Unraid/LAN IP and published WebUI port |
+| `CERTIFICATE_VERIFY_FAILED` from a service with a certificate of your own CA, after an image update | The image's Python 3.15 checks more of a certificate than 3.12 did, and the message says what is missing, such as `CA cert does not include key usage extension` or `Missing Authority Key Identifier`. Make both certificates again, the CA's first. With OpenSSL (macOS's own `openssl` refuses this), from the CA's key and with the same subject: `openssl req -x509 -key ca.key -subj "/CN=…" -days 3650 -addext keyUsage=critical,keyCertSign,cRLSign -out ca.crt`. Then issue the service's certificate from the new CA, with `authorityKeyIdentifier=keyid`. Install it in the service, replace the copy of the CA that the cleaner trusts, and restart the cleaner. Or set that service's `*_VERIFY_TLS=false` and give its URL as `https://` |
 | The container is shown as `unhealthy` | `docker inspect --format '{{json .State.Health}}' unraid-cache-cleaner` shows what the last checks printed, or that they timed out; `docker exec unraid-cache-cleaner unraid-cache-cleaner healthcheck` gives the verdict as it is now. [Health check](#health-check) says what each reason means |
 | No valid watch roots | Confirm the host bind exists and the cleaner's in-container target exactly matches the path qBittorrent reports |
 | Live torrent data appears orphaned | Stop at dry-run; compare both containers' mounts and qBittorrent `content_path` values |
@@ -1038,7 +1039,7 @@ python3 -m compileall -q src tests
 python3 -m unittest discover -s tests -v   # or: make test (unittest only)
 ```
 
-CI runs on Python 3.9, 3.11, and 3.12 on Linux and installs `unar` for the real extraction test. Most tests use local fakes and require no live qBittorrent, Plex, Radarr, or Sonarr services.
+CI runs on Python 3.9, 3.11, 3.12, and 3.15 on Linux and installs `unar` for the real extraction test. Most tests use local fakes and require no live qBittorrent, Plex, Radarr, or Sonarr services.
 
 Handled CLI outcomes are generally:
 
