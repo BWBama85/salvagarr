@@ -388,6 +388,31 @@ class HelpTests(unittest.TestCase):
                 self.assertIn("Serve the web UI: a dashboard,", " ".join(out.getvalue().split()))
 
 
+class LoggingTests(unittest.TestCase):
+    def test_an_error_is_logged_with_its_reason_when_the_library_cannot_be_read(self) -> None:
+        # The disk with the image has failed as well. This runs in a process of its own: the tests have long
+        # formatted a traceback in this one, so what that needs is loaded here.
+        code = """
+import errno, importlib.machinery, logging, os, sys
+sys.path.insert(0, sys.argv[1])
+from unraid_cache_cleaner import cli
+
+def unreadable(self, path):
+    raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+
+cli.configure_logging("INFO")
+importlib.machinery.SourceFileLoader.get_data = unreadable
+try:
+    unreadable(None, "/data/torrents")
+except OSError:
+    logging.getLogger("cleaner").exception("Scan cycle failed")
+"""
+        source = str(Path(__file__).resolve().parents[1] / "src")
+        done = subprocess.run([sys.executable, "-c", code, source], capture_output=True, text=True, timeout=60)
+        self.assertIn("ERROR cleaner: Scan cycle failed\n", done.stderr)
+        self.assertIn(f"{os.strerror(errno.EIO)}: '/data/torrents'", done.stderr)
+
+
 class SafePrintTests(unittest.TestCase):
     class _AsciiStdout(io.StringIO):
         """Stand-in for a non-UTF-8 terminal: rejects non-ASCII on write."""
