@@ -12,7 +12,7 @@
 
 The cleanup, extraction, reporting, and web features are independent; seeding retention runs only as part of the cleanup cycle. You can run only the qBittorrent cleaner, only the Plex report, or combine them in one container. Destructive features are disabled or dry-run-only by default.
 
-Although the packaged image is designed for Unraid, the CLI also works on compatible Linux/Docker hosts and from a Python 3.9+ environment. The Python runtime has no third-party dependencies; the image also includes `unar`/`lsar` for the optional extraction feature.
+Although the packaged image is designed for Unraid, the CLI also works on compatible Linux/Docker hosts and from an environment with Python 3.11 or newer. The Python runtime has no third-party dependencies; the image also includes `unar`/`lsar` for the optional extraction feature.
 
 ## At a Glance
 
@@ -905,7 +905,7 @@ docker build -t unraid-cache-cleaner .
 
 ### Source installation
 
-There is no PyPI publishing workflow. Install from a clone with Python 3.9 or newer:
+There is no PyPI publishing workflow. Install from a clone with Python 3.11 or newer:
 
 ```bash
 python3 -m venv .venv
@@ -1039,7 +1039,7 @@ python3 -m compileall -q src tests
 python3 -m unittest discover -s tests -v   # or: make test (unittest only)
 ```
 
-CI runs on Python 3.9, 3.11, 3.12, and 3.15 on Linux and installs `unar` for the real extraction test. Most tests use local fakes and require no live qBittorrent, Plex, Radarr, or Sonarr services.
+CI runs on Python 3.11, 3.12, 3.13, 3.14, and 3.15 on Linux and installs `unar` for the real extraction test. Most tests use local fakes and require no live qBittorrent, Plex, Radarr, or Sonarr services.
 
 Handled CLI outcomes are generally:
 

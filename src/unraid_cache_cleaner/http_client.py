@@ -18,7 +18,7 @@ keeps its own ``*ClientError`` subclass and its exact messages/special status
 codes by overriding the ``_on_*_error`` hooks; the base only supplies the
 plumbing and sensible defaults.
 
-Stdlib-only and 3.9-compatible, matching the rest of the package.
+Stdlib-only, matching the rest of the package.
 """
 
 from __future__ import annotations

@@ -210,7 +210,7 @@ class RadarrClient(_ArrClient):
 #: rejected — so the tracked-basename index costs one request per series. A
 #: bounded thread pool turns those from hundreds of *serial* round-trips into a
 #: handful of concurrent batches without opening a socket per series at once. The
-#: bound (stdlib-only, 3.9-compatible) is the "explicit bound" the fan-out needs.
+#: bound (stdlib-only) is the "explicit bound" the fan-out needs.
 _SONARR_MAX_WORKERS = 8
 #: Log a progress line every this many completed series (and once at the end), so
 #: a large TV library shows the index advancing instead of looking hung.
