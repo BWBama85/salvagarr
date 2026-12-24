@@ -1,10 +1,10 @@
 FROM python:3.15-slim
 
-LABEL org.opencontainers.image.title="Unraid Cache Cleaner"
-LABEL org.opencontainers.image.description="A safe Unraid-side qBittorrent orphan cleanup service."
-LABEL org.opencontainers.image.source="https://github.com/BWBama85/unraid-cache-cleaner"
-LABEL org.opencontainers.image.url="https://github.com/BWBama85/unraid-cache-cleaner"
-LABEL org.opencontainers.image.documentation="https://github.com/BWBama85/unraid-cache-cleaner/blob/main/docs/unraid.md"
+LABEL org.opencontainers.image.title="Salvagarr"
+LABEL org.opencontainers.image.description="Storage maintenance for a download and Plex host: cleans up after qBittorrent, extracts RAR releases, and reports Plex duplicates."
+LABEL org.opencontainers.image.source="https://github.com/BWBama85/salvagarr"
+LABEL org.opencontainers.image.url="https://github.com/BWBama85/salvagarr"
+LABEL org.opencontainers.image.documentation="https://github.com/BWBama85/salvagarr/blob/main/docs/unraid.md"
 LABEL org.opencontainers.image.licenses="MIT"
 
 ENV PYTHONDONTWRITEBYTECODE=1
@@ -39,7 +39,7 @@ EXPOSE 8080
 # it holds without the web UI. The start period leaves a first cycle on a large tree time to finish.
 # The start interval is set because Docker 25+ would otherwise run the check every 5 s until then.
 HEALTHCHECK --interval=60s --timeout=10s --start-period=600s --start-interval=60s --retries=3 \
-    CMD ["unraid-cache-cleaner", "healthcheck"]
+    CMD ["salvagarr", "healthcheck"]
 
-ENTRYPOINT ["unraid-cache-cleaner"]
+ENTRYPOINT ["salvagarr"]
 CMD ["service"]

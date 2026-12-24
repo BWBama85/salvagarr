@@ -19,7 +19,7 @@ Cut a versioned release of `unraid-cache-cleaner` end-to-end and surface the res
 ## What a release is here
 
 - The **git tag is the single source of truth.** The GHCR image, the GitHub Release body, and the `CHANGELOG.md` section all derive from the commit the tag points to.
-- `.github/workflows/publish.yml` is triggered by `push: tags: v*` — it builds and pushes `ghcr.io/bwbama85/unraid-cache-cleaner:vX.Y.Z`. It also pushes `:latest` on any `main` push. **It does NOT create a GitHub Release** — this skill does that itself with `gh release create`.
+- `.github/workflows/publish.yml` is triggered by `push: tags: v*` — it builds and pushes `ghcr.io/bwbama85/salvagarr:vX.Y.Z`. It also pushes `:latest` on any `main` push. **It does NOT create a GitHub Release** — this skill does that itself with `gh release create`.
 - **Two publish runs fire per cut.** Pushing the release commit to `main` triggers a `:latest` build, and pushing the tag triggers the versioned build. Step 8 surfaces the **tag** run specifically — never a blind `gh run list --limit 1`, which may show the `main`/`:latest` run instead.
 - The version lives in **two** files that bump together: `pyproject.toml` (`version = "..."`) and `src/salvagarr/__init__.py` (`__version__ = "..."`). Every client's `User-Agent` derives from `__version__` via the `USER_AGENT` constant (`__init__.py`), so there is no third string to bump. Bump both or ship a mismatch (guarded by `tests/test_version.py`).
 

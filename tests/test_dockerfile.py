@@ -1,13 +1,15 @@
-"""The image's health check (#167), read from the Dockerfile as Docker reads it."""
+"""The image's labels and command (#176) and its health check (#167), read from the Dockerfile as Docker reads it."""
 
 from __future__ import annotations
 
 import json
 import re
+import tomllib
 import unittest
 from pathlib import Path
 
-DOCKERFILE = Path(__file__).resolve().parents[1] / "Dockerfile"
+ROOT = Path(__file__).resolve().parents[1]
+DOCKERFILE = ROOT / "Dockerfile"
 
 
 def _instruction(name: str) -> str:
@@ -16,6 +18,24 @@ def _instruction(name: str) -> str:
     lines = DOCKERFILE.read_text(encoding="utf-8").replace("\\\n", " ").splitlines()
     (found,) = [line for line in lines if line.split(" ", 1)[0] == name]
     return found.split(" ", 1)[1].strip()
+
+
+class LabelInstructionTests(unittest.TestCase):
+    def test_they_name_the_product_and_its_repository(self) -> None:
+        labels = dict(re.findall(r'^LABEL org\.opencontainers\.image\.([a-z]+)="([^"]+)"$',
+                                 DOCKERFILE.read_text(encoding="utf-8"), re.MULTILINE))
+        self.assertEqual(labels["title"], "Salvagarr")
+        for name in ("source", "url"):
+            self.assertEqual(labels[name], "https://github.com/BWBama85/salvagarr")
+        guide = labels["documentation"].removeprefix("https://github.com/BWBama85/salvagarr/blob/main/")
+        self.assertTrue((ROOT / guide).is_file(), labels["documentation"])
+
+
+class EntrypointInstructionTests(unittest.TestCase):
+    def test_it_runs_the_command_that_the_package_installs(self) -> None:
+        scripts = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["scripts"]
+        self.assertEqual(json.loads(_instruction("ENTRYPOINT")), ["salvagarr"])
+        self.assertIn("salvagarr", scripts)
 
 
 class HealthcheckInstructionTests(unittest.TestCase):
