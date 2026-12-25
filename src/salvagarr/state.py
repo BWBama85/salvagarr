@@ -652,7 +652,7 @@ class StateStore:
                 self._connection.execute(f"DROP INDEX IF EXISTS ix_actions_{replaced}")
         except sqlite3.Error as exc:
             LOGGER.warning(
-                "Not every index of the state database %s could be built, so web pages can be slower: %s",
+                "The indexes of the state database %s could not be brought up to date, which matters only for speed: %s",
                 self.db_path,
                 exc,
             )
