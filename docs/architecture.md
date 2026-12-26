@@ -158,7 +158,8 @@ token/service is available (denied to everyone, with a startup warning). The **r
 surface (`/duplicates` + `/api/report`) has the same opt-in gate under
 `WEB_ACTION_REPORT_AUTH=true` (#85), evaluated in the same `_resolve` choke point (so GET
 and HEAD share it) *before* the viewer reads the report provider, and independent of the
-history gate — set both to gate the whole read surface. Because a browser has to
+history gate — set both to gate the whole read surface except `/healthz` and `/api/health`,
+which hold no path. Because a browser has to
 unlock somewhere, each gated page is a no-JS unlock entry point: with actions enabled and a
 token set, its 403 carries a bare token form (without them it says that unlocking is unavailable)
 posting to `POST /actions/unlock`, which validates the token via

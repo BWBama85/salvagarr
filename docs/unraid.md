@@ -190,7 +190,8 @@ section for the full contract. On Unraid specifically:
    extraction and logs pages behind the same credential, set
    `WEB_ACTION_REPORT_AUTH=true` — with actions enabled and a token set, each gated page
    shows a token box to unlock in place; without them it is refused to everyone. Enable both
-   to gate the entire read surface.
+   to gate the entire read surface except `/healthz` and `/api/health`, which hold states,
+   times and counts, but no path.
 6. **Reverse proxy? Set the allowed origin.** The template binds `0.0.0.0`, so the
    reclaim *form* requires a same-origin request (a cross-site form POST is refused
    even without an `Origin` header) — direct LAN access to `http://<tower>:8080`
