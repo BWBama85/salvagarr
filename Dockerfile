@@ -25,6 +25,11 @@ COPY src /app/src
 
 RUN pip install --no-cache-dir .
 
+# The base image holds no compiled files of Python's library, and PYTHONDONTWRITEBYTECODE keeps it so: every
+# start compiles what it imports. The health check below is a start a minute, so what the command imports is
+# compiled here, once.
+RUN PYTHONDONTWRITEBYTECODE= python -c "import salvagarr.cli"
+
 VOLUME ["/config", "/data"]
 
 # Plex duplicate report web UI (#34): read-only viewer by default, plus an opt-in
