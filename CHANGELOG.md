@@ -7,39 +7,111 @@ will be `v1.0.0`. Releases are cut with the `/release` skill
 
 <!-- release sections are inserted below this line, newest first -->
 
-## [Unreleased]
+## [2.0.0] - 2026-12-26
+
+### Highlights
+
+`unraid-cache-cleaner` is called **Salvagarr** now. A container that is already installed goes on running, but this release and every later one reach it only when you change its image, once:
+
+- Go through "Before you update" below. Then stop the container and back up `/config`.
+- Change the image to `ghcr.io/bwbama85/salvagarr:latest`, or to `ghcr.io/bwbama85/salvagarr:v2.0.0` to stay on that release. On Unraid, that is the **Repository** field under **Edit**. If the web UI runs in a second container, change that one too.
+- Keep everything else, above all the folder or named volume at `/config`. Your settings and the container's name stay as they are.
+- Do not add a container from the new template beside it: two cleaners must never share a `/config` folder.
+
+The README has [the steps](https://github.com/BWBama85/salvagarr#move-an-installed-container). An update that is still offered under the old name is a build from right before the rename, not this release.
+
+New in this release: the container shows whether cleanup still runs, the web UI opens on a dashboard, and finished torrents can be removed once they have met their tracker's seeding rule (off by default).
+
+**Before you update, see whether one of these is yours:**
+
+- **You open the duplicate report by its address, or a script reads that page.** It moved from `/` to `/duplicates`, because `/` is the dashboard now (#169, #170). `/index.html` redirects to the report, and `/api/report` is unchanged.
+- **The web UI runs in a second container, or a schedule of your own runs `scan` instead of `service`.** The new health check calls a container unhealthy when the last cycle is older than three times that container's own `POLL_INTERVAL_SECONDS` (#167). Set the cleaner's value there, or the time between two scans. A second container also needs the cleaner's `ORPHAN_GRACE_SECONDS`, `MIN_FILE_AGE_SECONDS`, `EXTRACT_ENABLED` and `EXTRACT_PROTECT_SECONDS`. Where no cleaner runs any more, move `last-run.json` out of `/config`, or the container stays unhealthy.
+- **A schedule runs `docker run`, something filters the log by `unraid_cache_cleaner`, or you have a copy of the diagnostic scripts.** Change the image there, the filter and the copy as well: "Renamed to Salvagarr" below has the details.
+- **You made the certificate of one of your services yourself, and its `*_VERIFY_TLS` is not `false`.** The image's Python 3.15 checks more of it than 3.12 did, and can refuse it with `CERTIFICATE_VERIFY_FAILED` (#206). The README's [Common problems](https://github.com/BWBama85/salvagarr#common-problems) says how to make it again.
+- **Your log repeats `File name too long`.** One torrent with such a name stopped every cycle. It no longer does (#239), and a live cleaner starts to delete at once. Set `DRY_RUN=true` before you update, and keep it for one grace period (six hours by default): until then the report only counts the files that still wait.
+- **You run it from source.** It needs Python 3.11 or newer (#207), and after the pull it has to be installed again under its new name: the README has [the steps](https://github.com/BWBama85/salvagarr#move-an-installed-container). On Python 3.14 or newer, do that soon. There, `v1.2.0` could delete a seeding torrent's files when the lookup of its folder failed in a live cycle without a grace period (#239, #240). The image of `v1.2.0` runs 3.12 and is not affected.
+
+**The container shows whether cleanup still runs** (#119). Until now, one whose cycles had failed for days looked like a healthy one.
+
+- Docker runs the new check about once a minute. It fails when the last completed cycle is more than three `POLL_INTERVAL_SECONDS` old or when seeding retention had to stop in it, and in a few rarer cases that the README names. After three failures in a row, `docker ps` and Unraid's Docker page show the container as unhealthy. Right after a start, failures do not count yet, for ten minutes at most.
+- `docker exec <container> salvagarr healthcheck` gives the reason in one line. The README's [Health check](https://github.com/BWBama85/salvagarr#health-check) says what it means and how to switch the check off.
+- It judges whether cycles finish, not what they did. Files that could not be deleted and archives that could not be extracted leave it healthy: `last-run.json` names them. So does a cleaner that has never completed a cycle: read the log once after installing.
+- A cycle that takes longer than two intervals (ten minutes by default), such as a large extraction, can show as unhealthy until it has finished. A tool that restarts unhealthy containers would cut it off, so exclude this container from it. Traefik sends no visitors to an unhealthy container, nor to one in the first minute after its start.
+- With the web UI on, `GET /api/health` serves the verdict as JSON. The HTTP status is `200` also when the verdict is bad, so a monitor has to read `status` at the top level. The address needs no credential, also where the other views do. It holds states, times and counts, never a path.
+
+**A dashboard at `/`** (#120), where the web UI is on (`WEB_ENABLED=true`): whether cleanup still runs, whether its last cycle was a dry run, whether reclaims from the browser delete for real, how much space the duplicates could give back, how much cleanup can delete now and how much still waits, and the ten newest actions of cleanup, extraction and reclaims. `GET /api/dashboard` serves the same as JSON. The lists of recent actions, there, on the Cleanup page and in `/api/cleanup`, now leave out the archives that a cycle skipped because they are extracted already: a few of those crowded out everything else (#237).
+
+**Seeding retention, off by default** (#113). With `RETENTION_ENABLED=true` and one rule per tracker in `RETENTION_RULES`, each cleanup cycle also removes finished torrents from qBittorrent, together with their data, once each has met its tracker's rule: it has seeded for the rule's days plus four hours (`RETENTION_SEED_BUFFER_SECONDS`) and plus the time that its download took, or its ratio has reached the rule's minimum. Read the README's [Seeding Retention](https://github.com/BWBama85/salvagarr#seeding-retention) before you turn it on. Above all:
+
+- **Preview it first** with the README's command, and read what that prints: the dashboard does not show what retention removes or would remove. The preview changes no setting of the running service: a live one goes on deleting with its next cycle, although the dashboard reads "Dry run" until then. `DRY_RUN` is one switch for cleanup, extraction and retention. Where the service has it at `false`, the first cycle with retention on removes every torrent that qualifies, with no grace period and no way back. `WATCH_PATHS` and `EXCLUDED_GLOBS` do not hold it back.
+- **No tracker is built in.** Check each rule against the tracker's current terms, because one that asks for less is a hit-and-run. A torrent that announces to a host in no rule stays.
+- **A torrent can be removed too early.** Retention goes by qBittorrent's figures, and can count less than they show (#219, #268). But the tracker can have credited even less, for example after a crash during the download. The README names the cases.
+- **What it cannot judge stays,** and the log and `last-run.json` say why: a torrent of which not all files were selected, for example, or a cross-seed at the same path as another torrent.
+- **It does not notice every cross-seed.** One whose folder holds symbolic links to another torrent's files loses them when that torrent is removed. Leave retention off if you cross-seed that way. The README names a few rarer cases.
+- **It does not wait for Radarr or Sonarr** to import a download, nor for an archive to be unpacked. What else lies in a removed torrent's folder loses the torrent's protection. In a watched folder, cleanup later deletes it as an orphan, unless it is excluded or protected in another way.
+- **One torrent can hold up all the others.** While qBittorrent moves a torrent, or lists one with missing files, no torrent is removed, the preview names none, and the container can show as unhealthy. Orphan cleanup goes on.
+- **On Unraid,** an installed container does not get the new fields by itself. Add the three `RETENTION_` variables under **Edit**.
+
+**Fixed and changed:**
+
+- A web reclaim could delete a file outside the media folder when a link that leads out of the folder could not be looked up at that moment. It is refused now (#256).
+- When a file that an extraction has just written cannot be looked up, the archive's files keep their protection from cleanup in that cycle (#241).
+- With `HASH_MODE` on, a run fails when the media folder is a link that cannot be looked up, and the last duplicate report stays. Before, the new report could offer a film for reclaiming again whose copies had proved different (#242).
+- An answer that is not UTF-8, from a proxy for example, is one clear error. From Radarr or Sonarr it no longer costs the whole duplicate report (#162).
+- `QBITTORRENT_URL` must be the address that answers. A login that is redirected is refused now, and the log says so (#162). Only a qBittorrent before 4.4.4 could work behind such an address.
 
 ### Renamed to Salvagarr
 
-`unraid-cache-cleaner` is called **Salvagarr** now (#121). A container that is already installed
-goes on running, but it gets no more updates until it uses the new image.
+What the new name changes (#121):
 
-**To move an installed container,** back up `/config`, then change its image to
-`ghcr.io/bwbama85/salvagarr:latest`, or to a release tag newer than `v1.2.0`, and keep everything
-else, above all the folder or named volume at `/config`. On Unraid, edit the container you have and
-change **Repository**; its settings stay. Do not add a container from the new template beside it:
-two cleaners must never share a `/config` folder. The README has
-[the steps](https://github.com/BWBama85/salvagarr#move-an-installed-container).
+- **Going back:** use `ghcr.io/bwbama85/unraid-cache-cleaner:v1.2.0` with the same `/config`. `latest` under the old name is not `v1.2.0`, but a later build from right before the rename.
+- **Image:** new images appear only at `ghcr.io/bwbama85/salvagarr`. The releases up to `v1.2.0` stay at `ghcr.io/bwbama85/unraid-cache-cleaner` and exist only there. The signatures of `v1.1.0` and `v1.2.0` are verified under the old name. A `docker run` on a schedule names the image itself: change it there too, or it goes on with the old version.
+- **Command:** `salvagarr`. The old one, `unraid-cache-cleaner`, still works as an alias, and `v3.0.0` removes it. The Python package has only its new name: `python3 -m unraid_cache_cleaner` does not work any more.
+- **Log names:** the loggers are called `salvagarr.*` instead of `unraid_cache_cleaner.*`, in the log and on the Logs page. Adjust whatever filters by them.
+- **Diagnostic scripts:** update your copy with the image. `fresh-check.sh`, `disk-space-audit.sh` and `why-not-eligible.sh` of `v1.2.0` do not run against the new image, while the new ones also take the image of `v1.2.0`. All five still look for a container called `unraid-cache-cleaner` unless you name yours.
+- **Unraid template:** it is `contrib/salvagarr.xml` now, for new installs only.
+- **On the network:** qBittorrent, Plex, Radarr and Sonarr see the User-Agent `salvagarr/<version>`, and the web interface answers as `salvagarr-web`.
+- **Unchanged:** every environment variable, the files in `/config`, the `.uncc-reclaim` suffix of staged files, and the `ucc_session` cookie.
+- **Contributors:** the package is `salvagarr`, in `src/salvagarr/`. To build the image yourself, use Docker Engine 25 or newer.
 
-- **Image:** new images appear only at `ghcr.io/bwbama85/salvagarr`. The releases up to `v1.2.0`
-  stay at `ghcr.io/bwbama85/unraid-cache-cleaner` and exist only there. The signatures of `v1.1.0`
-  and `v1.2.0` are verified under the old name.
-- **Command:** `salvagarr`. The old name, `unraid-cache-cleaner`, still works as an alias, and
-  `v3.0.0` removes it.
-- **Log names:** the loggers are called `salvagarr.*` instead of `unraid_cache_cleaner.*`, in the log
-  and on the Logs page. Adjust whatever filters by them.
-- **Unraid template:** it is `contrib/salvagarr.xml` now. Its `/config` folder is still
-  `/mnt/user/appdata/unraid-cache-cleaner`, so an earlier install finds its state there.
-- **On the network:** qBittorrent, Plex, Radarr and Sonarr see the User-Agent `salvagarr/<version>`,
-  and the web interface answers as `salvagarr-web`.
-- **Unchanged:** every environment variable, the files in `/config`, the `.uncc-reclaim` suffix of
-  staged files, and the `ucc_session` cookie.
-- **Diagnostic scripts:** update your copy with the image. `fresh-check.sh`, `disk-space-audit.sh`
-  and `why-not-eligible.sh` of `v1.2.0` do not run against the new image, while the new ones also
-  take the image of `v1.2.0`. All five still look for a container called `unraid-cache-cleaner`
-  unless you name yours.
-- **Contributors:** the package is `salvagarr`, in `src/salvagarr/`. The README's steps also cover a
-  clone and what was installed from it.
+### Changes
+
+- docs: what the documents say about v2.0.0 is true for v2.0.0 (#288) (#291) (12dd87f)
+- build(image): a health check does not compile Python's library anew (#287) (#290) (4f88574)
+- fix(state): an index that cannot be built does not stop the start (#286) (#289) (ad4c491)
+- docs: the documents say Salvagarr, and how to move an installed container (#177) (#284) (fe979d5)
+- feat!: the image and the Unraid template are called salvagarr (#176) (#283) (e7b73ef)
+- feat: the product calls itself Salvagarr (#175) (#279) (3448ced)
+- refactor!: the package and the command are called salvagarr (#174) (#277) (8ed52d8)
+- feat(scripts): the diagnostic scripts find the cleaner under its old and its new package name (#173) (#276) (415517d)
+- feat(web): recent activity shows what the cycles did, not the archives they skipped (#237) (#272) (1c9827a)
+- feat(retention): a ratio that rests on lost download counters does not count as met (#268) (#270) (588bc99)
+- feat(qbittorrent): a torrent record carries how many bytes were uploaded (#267) (#269) (cb70ae7)
+- chore(agent): refresh the baseline setup to 4 (#201) (#266) (71893ff)
+- build!: Python 3.9 and 3.10 are no longer supported (#207) (#251) (a8dcabf)
+- build(image): the container runs Python 3.15, and CI tests it (#206) (#250) (e7c0bdf)
+- fix(log): the reason of a failure is logged when the image's disk has failed too (#262) (#264) (b316921)
+- fix(web): a reclaim refuses a file behind a link that it cannot follow (#256) (#260) (60d490b)
+- fix(web): a request line without an HTTP version is answered on every Python (#243) (#249) (d79e1cd)
+- fix(hash): a failing media mount does not replace a hash-checked report (#242) (#248) (6a8f596)
+- fix(extract): an archive whose output cannot be looked up is extracted again (#241) (#247) (87786f1)
+- fix(cleanup): a watch root, link or orphan that cannot be looked up is not missing (#240) (#245) (741ce73)
+- fix(cleanup): a torrent's folder that cannot be looked up stops the cycle (#239) (#244) (d41f8d6)
+- feat(web): `/` is a dashboard: health, three figures, the space ledger and recent activity (#170) (#238) (33e0bf7)
+- feat(web): the duplicate report moves from `/` to `/duplicates` (#169) (#235) (e929d51)
+- feat(web): `GET /api/dashboard` serves one overview of what the pages show (#168) (#234) (8a53120)
+- feat(health): the image's HEALTHCHECK runs the healthcheck subcommand (#167) (#233) (f3fad5b)
+- feat(health): `GET /api/health` serves the health verdict as JSON (#166) (#231) (f4310aa)
+- feat(health): a verdict from what is on disk, and a healthcheck subcommand (#165) (#230) (16d82fa)
+- feat(agent): Pi runs the deletion guard on its bash calls and protects the guard's files (#172) (#228) (479dd18)
+- chore(agent): the deletion and server-disruption rules reach Pi, from AGENTS.md (#171) (#226) (b01dfa1)
+- feat(retention): the cleanup cycle runs the retention pass, records it and documents it (#164) (#224) (03cf544)
+- feat(retention): remove what has met its tracker's obligation, and say why the rest stays (#220) (#223) (c4c8267)
+- feat(retention): which of qBittorrent's figures about a torrent can be relied on (#219) (#222) (efefa9c)
+- feat(retention): which torrents share their data, and when that cannot be told (#218) (#221) (03c8cdb)
+- feat(qbittorrent): seeding facts, the full announce list and torrent removal (#162) (#213) (09ba062)
+- feat(retention): rules and the opt-in switch from the environment (#161) (#211) (cab13a4)
+- feat(retention): per-tracker seeding verdict for one torrent (#160) (#210) (7014995)
 
 ## [1.2.0] - 2026-12-22
 
