@@ -140,12 +140,12 @@ Restart the container and continue monitoring `/config/last-run.json`. RAR extra
 
 This project was called `unraid-cache-cleaner` up to `v1.2.0`. By now it does much more than clean Unraid's cache.
 
-A container that is already installed goes on running, but it gets no more updates until you point it at the new image.
+A container that is already installed goes on running, but no new release reaches it until you point it at the new image. An update that is still offered for `latest` under the old name is a build from right before the rename, and no release.
 
 What changes:
 
-- **Image:** new images appear only at `ghcr.io/bwbama85/salvagarr`. The releases up to `v1.2.0` stay at `ghcr.io/bwbama85/unraid-cache-cleaner` and exist only there.
-- **Command:** it is `salvagarr` now. The old name, `unraid-cache-cleaner`, still works in the new image, so your `docker exec` calls and scheduled scripts do too, as long as the container keeps its name. `v3.0.0` removes it.
+- **Image:** new images appear only at `ghcr.io/bwbama85/salvagarr`. The releases up to `v1.2.0` stay at `ghcr.io/bwbama85/unraid-cache-cleaner` and exist only there. A `docker run` on a schedule names the image itself: change it there too, or it goes on with the old version.
+- **Command:** it is `salvagarr` now. The old name, `unraid-cache-cleaner`, still works in the new image, so a `docker exec` call or a scheduled script that uses it does too, as long as the container keeps its name. `v3.0.0` removes it. The Python package has only its new name: `python3 -m unraid_cache_cleaner` ends with `No module named unraid_cache_cleaner`.
 - **Log names:** the loggers are called `salvagarr.*` instead of `unraid_cache_cleaner.*`. Adjust whatever filters the log by name, such as a bookmarked `/logs?logger=` address.
 
 What stays as it was:
@@ -264,7 +264,7 @@ The image runs `healthcheck` about every minute as its Docker `HEALTHCHECK`, so 
 
 - Three checks in a row that fail, by exiting with anything but `0` or by taking longer than ten seconds, make the container `unhealthy`. The next one that exits `0` makes it `healthy` again. Docker has no state for `unknown`, which it shows as `healthy`.
 - In the first ten minutes after a start a failed check does not count, so a first cycle on a large tree has time to finish. That grace ends early with the first check that succeeds.
-- Docker itself only shows the state: an unhealthy container keeps running.
+- Docker itself only shows the state: an unhealthy container keeps running. Others act on it. Docker Swarm replaces the container, and a tool that restarts unhealthy containers restarts it, also in the middle of a long extraction. Traefik sends no visitors to a container that is unhealthy, nor to one that still waits for its first check, which comes a minute after the start.
 
 To read the last results, each with the line it printed:
 
@@ -272,7 +272,7 @@ To read the last results, each with the line it printed:
 docker inspect --format '{{json .State.Health}}' salvagarr
 ```
 
-To run the container without the check, add `--no-healthcheck` to `docker run` (on Unraid, to **Extra Parameters**).
+To run the container without the check, add `--no-healthcheck` to `docker run` (on Unraid, to **Extra Parameters**), or give the Compose service `healthcheck: {disable: true}`.
 
 <a id="operating-model"></a>
 
@@ -950,7 +950,7 @@ networks:
 
 The external `media` network must already exist and qBittorrent must also be attached to it. If you use a host/LAN IP in `QBITTORRENT_URL`, remove the Compose `networks` blocks.
 
-Build the current checkout locally with:
+Build the current checkout locally with Docker Engine 25 or newer (older ones do not know the health check's `--start-interval`):
 
 ```bash
 docker build -t salvagarr .
@@ -1008,7 +1008,7 @@ The optional `/healthz` route only checks HTTP-listener liveness. It does not va
 | Symptom | Check |
 | --- | --- |
 | `Name or service not known` for qBittorrent | Put both containers on the same user-defined network, or use the Unraid/LAN IP and published WebUI port |
-| `CERTIFICATE_VERIFY_FAILED` from a service with a certificate of your own CA, after an image update | The image's Python 3.15 checks more of a certificate than 3.12 did, and the message says what is missing, such as `CA cert does not include key usage extension` or `Missing Authority Key Identifier`. Make both certificates again, the CA's first. With OpenSSL (macOS's own `openssl` refuses this), from the CA's key and with the same subject: `openssl req -x509 -key ca.key -subj "/CN=…" -days 3650 -addext keyUsage=critical,keyCertSign,cRLSign -out ca.crt`. Then issue the service's certificate from the new CA, with `authorityKeyIdentifier=keyid`. Install it in the service, replace the copy of the CA that the cleaner trusts, and restart the cleaner. Or set that service's `*_VERIFY_TLS=false` and give its URL as `https://` |
+| `CERTIFICATE_VERIFY_FAILED` from a service with a certificate that you made yourself, after an image update | The image's Python 3.15 checks more of a certificate than 3.12 did, and the message says what is missing, such as `CA cert does not include key usage extension` or `Missing Authority Key Identifier`. With a CA of your own, make both certificates again, the CA's first. With OpenSSL (macOS's own `openssl` refuses this), from the CA's key and with the same subject: `openssl req -x509 -key ca.key -subj "/CN=…" -days 3650 -addext keyUsage=critical,keyCertSign,cRLSign -out ca.crt`. Then issue the service's certificate from the new CA, with `authorityKeyIdentifier=keyid`. Install it in the service, replace the copy of the CA that the cleaner trusts, and restart the cleaner. A single self-signed certificate that the cleaner trusts as it is, without a CA, is refused when it is a version 1 certificate (`invalid CA certificate`). Make that one again from its key, without the `keyUsage` above, and replace it in the service and in the cleaner: `openssl req -new -x509 -key service.key -subj "/CN=…" -days 3650 -addext subjectAltName=DNS:… -out service.crt` (`IP:…` for an address). Or set that service's `*_VERIFY_TLS=false` and give its URL as `https://` |
 | The container is shown as `unhealthy` | `docker inspect --format '{{json .State.Health}}' salvagarr` shows what the last checks printed, or that they timed out; `docker exec salvagarr salvagarr healthcheck` gives the verdict as it is now. [Health check](#health-check) says what each reason means |
 | No valid watch roots | Confirm the host bind exists and the cleaner's in-container target exactly matches the path qBittorrent reports |
 | Live torrent data appears orphaned | Stop at dry-run; compare both containers' mounts and qBittorrent `content_path` values |
@@ -1052,9 +1052,9 @@ These scripts are diagnostic aids, not a substitute for reviewing the full repor
 ### Upgrades, backups, and rollback
 
 - Back up the entire `/config` directory with the container stopped before a major upgrade or downgrade, plus any state, report or cache path you moved outside it (see [Persistent data](#persistent-data)).
-- On Unraid, use the Docker update flow to pull and recreate the image. It finds nothing new for a container that still has the old image, `ghcr.io/bwbama85/unraid-cache-cleaner`: [change its **Repository**](#move-an-installed-container) first. Refreshing the XML template does not automatically add newly introduced optional variables to an already-saved container; add desired opt-ins in **Edit Container**.
+- On Unraid, use the Docker update flow to pull and recreate the image. For a container that still has the old image, `ghcr.io/bwbama85/unraid-cache-cleaner`, it finds no new release, at most a last build from right before the rename: [change its **Repository**](#move-an-installed-container) first. Refreshing the XML template does not automatically add newly introduced optional variables to an already-saved container; add desired opt-ins in **Edit Container**.
 - With Docker/Compose, pull the chosen image and recreate the container while preserving the same mounts and environment configuration.
-- Pin a release tag for predictable upgrades or a digest for strict reproducibility. To roll back, recreate with the previous tag/digest and the same `/config` (releases up to `v1.2.0` are at `ghcr.io/bwbama85/unraid-cache-cleaner`, and their command is `unraid-cache-cleaner`); retain the pre-upgrade backup in case an older version cannot interpret newer state.
+- Pin a release tag for predictable upgrades or a digest for strict reproducibility. To roll back, recreate with the previous tag/digest and the same `/config` (releases up to `v1.2.0` are at `ghcr.io/bwbama85/unraid-cache-cleaner`, and their command is `unraid-cache-cleaner`; name the tag there, `:v1.2.0`, because `latest` is not that release but a later build, from right before the rename). A container without a writable folder for temporary files, such as one with `--read-only` and no tmpfs, may need `SQLITE_TMPDIR=/config` to go back to `v1.2.0`. Without it, and after a long history, `v1.2.0` does not start (`disk I/O error`). In every case, retain the pre-upgrade backup in case an older version cannot interpret newer state.
 - State schema additions are applied automatically on startup. Do not delete `state.sqlite3` merely to update—the database carries the cleanup grace history and audits.
 
 ### Releases
