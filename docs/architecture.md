@@ -334,6 +334,7 @@ The service fails closed:
 - a reclaim refuses a file on disk when a link on the way to it cannot be looked up or read, because the file may then lie outside the media folder
 - files are only removed in non-dry-run mode
 - failed deletes are logged and kept in state for later retries
+- an index of the state database that cannot be built or removed is only a warning, because no answer depends on it: web pages can be slower, and the next start tries again
 - seeding retention refuses a torrent it cannot judge, and stops, without failing the cycle, when qBittorrent does not answer, when it refuses the session (a `401`, or a `403` that a new login does not cure), or when its list does not tell where a torrent's data is
 
 A failed cycle leaves the process running, so whether cycles succeed is told from outside. `healthcheck`, which the image runs as its Docker `HEALTHCHECK`, and `/api/health` share one verdict over the saved reports (`health.py`):

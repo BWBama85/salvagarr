@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import sqlite3
 import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -596,6 +599,68 @@ class WebActionHistoryReaderTests(unittest.TestCase):
             self.assertEqual(len(plan), 1, plan)  # one step: nothing is sorted
             self.assertIn(index, plan[0])
         conn.close()
+
+
+class _NoNewIndex(sqlite3.Connection):
+    """A database that takes no new index, as in a container without a folder for SQLite's temporary files."""
+
+    error: sqlite3.Error = sqlite3.OperationalError("disk I/O error")
+
+    def execute(self, sql, *args):
+        if sql.startswith("CREATE INDEX"):
+            raise self.error
+        return super().execute(sql, *args)
+
+
+class IndexExchangeTests(unittest.TestCase):
+    """The first open after an update builds new indexes and removes the replaced ones (#286)."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self._tmp.name) / "state.sqlite3"
+        self._open()
+        with contextlib.closing(sqlite3.connect(self.db)) as conn, conn:  # as v1.2.0 left it
+            for name in self._indexes() - {"ix_actions_path"}:
+                conn.execute(f"DROP INDEX {name}")
+            conn.execute("CREATE INDEX ix_actions_occurred_at ON actions(occurred_at)")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _open(self) -> None:
+        StateStore(self.db)._connection.close()
+
+    def _indexes(self) -> set[str]:
+        with contextlib.closing(sqlite3.connect(self.db)) as conn:
+            return {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE name LIKE 'ix_%'")}
+
+    def test_a_database_that_takes_no_new_index_opens_and_keeps_the_old_one(self) -> None:
+        connect = functools.partial(sqlite3.connect, factory=_NoNewIndex)
+        errors = (_NoNewIndex.error, sqlite3.DatabaseError("database disk image is malformed"))
+        for number, error in enumerate(errors, start=1):
+            with self.subTest(error=error), mock.patch.object(_NoNewIndex, "error", error):
+                with mock.patch("salvagarr.state.sqlite3.connect", connect):
+                    with self.assertLogs("salvagarr.state", "WARNING") as logs:
+                        store = StateStore(self.db)
+                store.record_actions([ActionRecord(Path("/data/a.mkv"), "delete", "deleted", 1)], number)
+                store._connection.close()
+                self.assertEqual(self._indexes(), {"ix_actions_occurred_at", "ix_actions_path"})
+                self.assertEqual(len(logs.output), 1)
+                self.assertIn(str(error), logs.output[0])
+                reader = CleanupStateReader(self.db)
+                self.assertEqual(reader()["actions"][0]["occurred_at"], number)
+                reader._conn.close()
+
+    def test_the_next_open_that_can_finishes_the_exchange(self) -> None:
+        connect = functools.partial(sqlite3.connect, factory=_NoNewIndex)
+        with mock.patch("salvagarr.state.sqlite3.connect", connect), self.assertLogs("salvagarr.state", "WARNING"):
+            self._open()
+        with self.assertNoLogs("salvagarr.state", "WARNING"):
+            self._open()
+        self.assertEqual(
+            self._indexes(),
+            {"ix_actions_cleanup_unskipped", "ix_actions_web_reclaim", "ix_actions_failed_extract", "ix_actions_path"},
+        )
 
 
 class CleanupStateReaderTests(unittest.TestCase):

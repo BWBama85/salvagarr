@@ -565,36 +565,7 @@ class StateStore:
                 )
                 """
             )
-            # One index for each of the web pages' newest-first lists (#62, #116), which the
-            # dashboard (#120) reads on every visit. An index on ``occurred_at`` implicitly
-            # carries the rowid (= ``id``), so traversing it in reverse yields ``occurred_at
-            # DESC, id DESC`` directly and stops at the ``LIMIT``. It holds the rows of its list
-            # alone: a table can hold few of them among very many others (seeding retention and
-            # skipped extractions can add rows in every cycle), and an index that holds those too
-            # would be walked to its end. The two that did are dropped, as nothing else read them.
-            # A list whose rows change needs a new name here: an index that has the name already
-            # is kept as it is. An existing store changes on the next open.
-            for replaced in ("occurred_at", "cleanup"):
-                self._connection.execute(f"DROP INDEX IF EXISTS ix_actions_{replaced}")
-            for name, rows in (("cleanup_unskipped", _CLEANUP_ROWS), ("web_reclaim", _WEB_RECLAIM_ROWS)):
-                self._connection.execute(
-                    f"CREATE INDEX IF NOT EXISTS ix_actions_{name} ON actions(occurred_at) WHERE {rows}"
-                )
-            # Secondary index on ``path`` for the startup staging-reconciliation sweep
-            # (#74): it looks up the recent ``web-reclaim:*`` rows for one media path to
-            # tell a committed-purge leftover (→ remove) from a crash-mid-move staging
-            # sibling (→ restore). Without it that per-path lookup scans the whole shared
-            # actions table; additive, so an existing store gains it on the next open.
-            self._connection.execute(
-                "CREATE INDEX IF NOT EXISTS ix_actions_path ON actions(path)"
-            )
-            # Partial index for the health check's failed count (#119), so that it does not
-            # read a history that grows by a row per archive and cycle. It holds only the
-            # failed extractions; additive, so an existing store gains it on the next open.
-            self._connection.execute(
-                "CREATE INDEX IF NOT EXISTS ix_actions_failed_extract ON actions(path) "
-                f"WHERE action = 'extract' AND status = '{FAILED}'"
-            )
+            self._exchange_indexes()
             # One row per archive that has been claimed/extracted. Replaces the
             # bash tool's flat processed_files.log: `status='claimed'` is an
             # in-flight claim (with a TTL so a crash can't wedge it), `'extracted'`
@@ -637,6 +608,53 @@ class StateStore:
                     created_at REAL NOT NULL
                 )
                 """
+            )
+
+    def _exchange_indexes(self) -> None:
+        """Build the indexes of the ``actions`` table, then drop those that they replace.
+
+        No answer depends on an index, only how long it takes. So one that cannot be built (a full disk, a
+        database that this process may only read, no folder for the temporary file in which SQLite sorts a
+        long history) is a warning, and the next open tries again. The replaced ones go last: as long as a
+        new one is missing, they keep the lists fast, and an earlier version can open the database again.
+        """
+
+        try:
+            # One index for each of the web pages' newest-first lists (#62, #116), which the
+            # dashboard (#120) reads on every visit. An index on ``occurred_at`` implicitly
+            # carries the rowid (= ``id``), so traversing it in reverse yields ``occurred_at
+            # DESC, id DESC`` directly and stops at the ``LIMIT``. It holds the rows of its list
+            # alone: a table can hold few of them among very many others (seeding retention and
+            # skipped extractions can add rows in every cycle), and an index that holds those too
+            # would be walked to its end. The two that did are dropped, as nothing else read them.
+            # A list whose rows change needs a new name here: an index that has the name already
+            # is kept as it is. An existing store changes on the next open.
+            for name, rows in (("cleanup_unskipped", _CLEANUP_ROWS), ("web_reclaim", _WEB_RECLAIM_ROWS)):
+                self._connection.execute(
+                    f"CREATE INDEX IF NOT EXISTS ix_actions_{name} ON actions(occurred_at) WHERE {rows}"
+                )
+            # Secondary index on ``path`` for the startup staging-reconciliation sweep
+            # (#74): it looks up the recent ``web-reclaim:*`` rows for one media path to
+            # tell a committed-purge leftover (→ remove) from a crash-mid-move staging
+            # sibling (→ restore). Without it that per-path lookup scans the whole shared
+            # actions table; additive, so an existing store gains it on the next open.
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS ix_actions_path ON actions(path)"
+            )
+            # Partial index for the health check's failed count (#119), so that it does not
+            # read a history that grows by a row per archive and cycle. It holds only the
+            # failed extractions; additive, so an existing store gains it on the next open.
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS ix_actions_failed_extract ON actions(path) "
+                f"WHERE action = 'extract' AND status = '{FAILED}'"
+            )
+            for replaced in ("occurred_at", "cleanup"):
+                self._connection.execute(f"DROP INDEX IF EXISTS ix_actions_{replaced}")
+        except sqlite3.Error as exc:
+            LOGGER.warning(
+                "The indexes of the state database %s could not be brought up to date, which matters only for speed: %s",
+                self.db_path,
+                exc,
             )
 
     def _ensure_columns(self, table: str, columns: dict[str, str]) -> None:
